@@ -13,6 +13,7 @@ namespace Game3.ProceduralEnvironment
 		private const int ClusterGrowthStageSalt = unchecked((int)0xBB67AE85);
 		private const int RoomPlanningStageSalt = unchecked((int)0x3C6EF372);
 		private const int RoomGrowthStageSalt = unchecked((int)0xA54FF53A);
+		private const int DoorwayStageSalt = unchecked((int)0x510E527F);
 
 		public static FloorGrid Create(FloorGenerationConfig configuration)
 		{
@@ -146,6 +147,64 @@ namespace Game3.ProceduralEnvironment
 			FloorGenerationConfig configuration)
 		{
 			RoomGrowthSimulation simulation = InitializeRoomGrowth(roomPlanningLayout, configuration);
+			simulation.RunToCompletion();
+			return simulation.CreateLayout();
+		}
+
+		public static DoorwayAnalysis AnalyzeDoorways(FloorGenerationConfig configuration)
+		{
+			RoomSubdivisionLayout roomLayout = CreateRoomSubdivisionLayout(configuration);
+			return AnalyzeDoorways(roomLayout, configuration);
+		}
+
+		public static DoorwayAnalysis AnalyzeDoorways(
+			RoomSubdivisionLayout roomLayout,
+			FloorGenerationConfig configuration)
+		{
+			if (roomLayout == null)
+			{
+				throw new ArgumentNullException(nameof(roomLayout));
+			}
+
+			if (configuration == null)
+			{
+				throw new ArgumentNullException(nameof(configuration));
+			}
+
+			configuration.Validate();
+			return DoorwayAnalyzer.Analyze(roomLayout, configuration);
+		}
+
+		public static DoorwayPlacementSimulation InitializeDoorwayPlacement(
+			FloorGenerationConfig configuration)
+		{
+			RoomSubdivisionLayout roomLayout = CreateRoomSubdivisionLayout(configuration);
+			return InitializeDoorwayPlacement(roomLayout, configuration);
+		}
+
+		public static DoorwayPlacementSimulation InitializeDoorwayPlacement(
+			RoomSubdivisionLayout roomLayout,
+			FloorGenerationConfig configuration)
+		{
+			DoorwayAnalysis analysis = AnalyzeDoorways(roomLayout, configuration);
+			int doorwaySeed = DeriveStageSeed(configuration.DoorwayRandomSeed, DoorwayStageSalt);
+			return new DoorwayPlacementSimulation(analysis, configuration, doorwaySeed);
+		}
+
+		public static DoorwayLayout CreateDoorwayLayout(FloorGenerationConfig configuration)
+		{
+			DoorwayPlacementSimulation simulation = InitializeDoorwayPlacement(configuration);
+			simulation.RunToCompletion();
+			return simulation.CreateLayout();
+		}
+
+		public static DoorwayLayout CreateDoorwayLayout(
+			RoomSubdivisionLayout roomLayout,
+			FloorGenerationConfig configuration)
+		{
+			DoorwayPlacementSimulation simulation = InitializeDoorwayPlacement(
+				roomLayout,
+				configuration);
 			simulation.RunToCompletion();
 			return simulation.CreateLayout();
 		}

@@ -139,6 +139,40 @@ namespace Game3.ProceduralEnvironment
 		[SerializeField, Tooltip("Maximum scheduled ordinary room-growth opportunities before coverage cleanup begins.")]
 		private int maximumRoomGrowthIterations = 20000;
 
+		[Header("Doorway Generation")]
+		[SerializeField, Tooltip("Seed used only for deterministic doorway analysis and placement.")]
+		private int doorwayRandomSeed = 12345;
+
+		[SerializeField, Tooltip("Preferred doorway opening width in grid edges.")]
+		private int preferredDoorwayWidth = 3;
+
+		[SerializeField, Tooltip("Smallest permitted doorway opening width in grid edges.")]
+		private int minimumDoorwayWidth = 2;
+
+		[SerializeField, Tooltip("Required unopened boundary edges between a doorway and either end of its segment.")]
+		private int minimumDoorwayCornerClearance = 1;
+
+		[SerializeField, Tooltip("Required unopened collinear boundary edges between separate doorways.")]
+		private int minimumDoorwaySpacing = 2;
+
+		[SerializeField, Tooltip("Preferred number of entrances for rooms when geometry and connectivity allow it.")]
+		private int targetEntrancesPerRoom = 2;
+
+		[SerializeField, Tooltip("Hard minimum number of physical doorway openings required for every room.")]
+		private int minimumEntrancesPerRoom = 2;
+
+		[SerializeField, Tooltip("Hard maximum number of physical entrances permitted for one room.")]
+		private int maximumEntrancesPerRoom = 4;
+
+		[SerializeField, Range(0f, 1f), Tooltip("Fraction of remaining connection opportunities budgeted after connectivity, minimum-entrance, and corridor-frontage passes.")]
+		private float additionalDoorwayConnectionProbability = 0.25f;
+
+		[SerializeField, Range(0f, 1f), Tooltip("Strength of the preference for corridor doors on rooms with substantial usable corridor frontage.")]
+		private float corridorFrontageInfluence = 1f;
+
+		[SerializeField, Tooltip("Soft upper target for corridor-facing doorways on one room.")]
+		private int maximumPreferredCorridorDoorsPerRoom = 3;
+
 		public int GridWidth
 		{
 			get => gridWidth;
@@ -403,6 +437,72 @@ namespace Game3.ProceduralEnvironment
 		{
 			get => maximumRoomGrowthIterations;
 			set => maximumRoomGrowthIterations = value;
+		}
+
+		public int DoorwayRandomSeed
+		{
+			get => doorwayRandomSeed;
+			set => doorwayRandomSeed = value;
+		}
+
+		public int PreferredDoorwayWidth
+		{
+			get => preferredDoorwayWidth;
+			set => preferredDoorwayWidth = value;
+		}
+
+		public int MinimumDoorwayWidth
+		{
+			get => minimumDoorwayWidth;
+			set => minimumDoorwayWidth = value;
+		}
+
+		public int MinimumDoorwayCornerClearance
+		{
+			get => minimumDoorwayCornerClearance;
+			set => minimumDoorwayCornerClearance = value;
+		}
+
+		public int MinimumDoorwaySpacing
+		{
+			get => minimumDoorwaySpacing;
+			set => minimumDoorwaySpacing = value;
+		}
+
+		public int TargetEntrancesPerRoom
+		{
+			get => targetEntrancesPerRoom;
+			set => targetEntrancesPerRoom = value;
+		}
+
+		public int MinimumEntrancesPerRoom
+		{
+			get => minimumEntrancesPerRoom;
+			set => minimumEntrancesPerRoom = value;
+		}
+
+		public int MaximumEntrancesPerRoom
+		{
+			get => maximumEntrancesPerRoom;
+			set => maximumEntrancesPerRoom = value;
+		}
+
+		public float AdditionalDoorwayConnectionProbability
+		{
+			get => additionalDoorwayConnectionProbability;
+			set => additionalDoorwayConnectionProbability = value;
+		}
+
+		public float CorridorFrontageInfluence
+		{
+			get => corridorFrontageInfluence;
+			set => corridorFrontageInfluence = value;
+		}
+
+		public int MaximumPreferredCorridorDoorsPerRoom
+		{
+			get => maximumPreferredCorridorDoorsPerRoom;
+			set => maximumPreferredCorridorDoorsPerRoom = value;
 		}
 
 		public void Validate()
@@ -698,6 +798,87 @@ namespace Game3.ProceduralEnvironment
 					nameof(MaximumRoomGrowthIterations),
 					maximumRoomGrowthIterations,
 					"Maximum room-growth iterations must be greater than zero.");
+			}
+
+			if (minimumDoorwayWidth <= 0)
+			{
+				throw new ArgumentOutOfRangeException(
+					nameof(MinimumDoorwayWidth),
+					minimumDoorwayWidth,
+					"Minimum doorway width must be greater than zero.");
+			}
+
+			if (preferredDoorwayWidth < minimumDoorwayWidth)
+			{
+				throw new ArgumentException(
+					"Preferred doorway width must be greater than or equal to the minimum doorway width.");
+			}
+
+			if (minimumDoorwayCornerClearance < 0)
+			{
+				throw new ArgumentOutOfRangeException(
+					nameof(MinimumDoorwayCornerClearance),
+					minimumDoorwayCornerClearance,
+					"Minimum doorway corner clearance cannot be negative.");
+			}
+
+			if (minimumDoorwaySpacing < 0)
+			{
+				throw new ArgumentOutOfRangeException(
+					nameof(MinimumDoorwaySpacing),
+					minimumDoorwaySpacing,
+					"Minimum doorway spacing cannot be negative.");
+			}
+
+			if (minimumEntrancesPerRoom <= 0)
+			{
+				throw new ArgumentOutOfRangeException(
+					nameof(MinimumEntrancesPerRoom),
+					minimumEntrancesPerRoom,
+					"Minimum entrances per room must be greater than zero.");
+			}
+
+			if (targetEntrancesPerRoom < minimumEntrancesPerRoom)
+			{
+				throw new ArgumentOutOfRangeException(
+					nameof(TargetEntrancesPerRoom),
+					targetEntrancesPerRoom,
+					"Target entrances per room must be greater than or equal to the minimum.");
+			}
+
+			if (maximumEntrancesPerRoom < targetEntrancesPerRoom)
+			{
+				throw new ArgumentException(
+					"Maximum entrances per room must be greater than or equal to the target.");
+			}
+
+			if (!IsFinite(additionalDoorwayConnectionProbability) ||
+			    additionalDoorwayConnectionProbability < 0f ||
+			    additionalDoorwayConnectionProbability > 1f)
+			{
+				throw new ArgumentOutOfRangeException(
+					nameof(AdditionalDoorwayConnectionProbability),
+					additionalDoorwayConnectionProbability,
+					"Additional doorway connection probability must be between zero and one.");
+			}
+
+			if (!IsFinite(corridorFrontageInfluence) ||
+			    corridorFrontageInfluence < 0f ||
+			    corridorFrontageInfluence > 1f)
+			{
+				throw new ArgumentOutOfRangeException(
+					nameof(CorridorFrontageInfluence),
+					corridorFrontageInfluence,
+					"Corridor frontage influence must be between zero and one.");
+			}
+
+			if (maximumPreferredCorridorDoorsPerRoom < 0 ||
+			    maximumPreferredCorridorDoorsPerRoom > maximumEntrancesPerRoom)
+			{
+				throw new ArgumentOutOfRangeException(
+					nameof(MaximumPreferredCorridorDoorsPerRoom),
+					maximumPreferredCorridorDoorsPerRoom,
+					"Maximum preferred corridor doors must be nonnegative and no greater than the maximum entrances per room.");
 			}
 		}
 

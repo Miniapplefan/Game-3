@@ -16,7 +16,10 @@ namespace Game3.ProceduralEnvironment
 		CompetitiveGrowth,
 		RoomPlanning,
 		RoomGrowth,
-		CompletedRooms
+		CompletedRooms,
+		DoorwayAnalysis,
+		DoorwayPlacement,
+		CompletedDoorways
 	}
 
 	[DisallowMultipleComponent]
@@ -36,6 +39,22 @@ namespace Game3.ProceduralEnvironment
 		[SerializeField, Min(0.01f), Tooltip("Seconds between committed cluster growth steps during animated growth.")]
 		private float growthStepIntervalSeconds = 0.25f;
 
+		[Header("Doorway Debug Overlay")]
+		[SerializeField, Tooltip("Draw potential doorway boundary segments before and during placement.")]
+		private bool showPotentialDoorways = true;
+
+		[SerializeField, Tooltip("Draw room nodes, doorway links, and corridor-component paths.")]
+		private bool showDoorwayConnectivityGraph = true;
+
+		[SerializeField, Tooltip("Highlight rooms below the hard entrance minimum and rooms with only one distinct neighbor.")]
+		private bool highlightDoorwayDiagnostics = true;
+
+		[SerializeField, Tooltip("Color disconnected room components inside each cluster for doorway diagnostics.")]
+		private bool showInternalClusterConnectivity;
+
+		[SerializeField, Tooltip("Highlight corridor-facing and candidate-usable room boundary edges.")]
+		private bool showCorridorFrontage;
+
 		[NonSerialized] private FloorGrid currentGrid;
 		[NonSerialized] private ClusterSeedLayout currentSeedLayout;
 		[NonSerialized] private CorridorLayout currentCorridorLayout;
@@ -44,6 +63,8 @@ namespace Game3.ProceduralEnvironment
 		[NonSerialized] private RoomPlanningLayout currentRoomPlanningLayout;
 		[NonSerialized] private RoomGrowthSimulation currentRoomGrowthSimulation;
 		[NonSerialized] private RoomSubdivisionLayout currentRoomSubdivisionLayout;
+		[NonSerialized] private DoorwayPlacementSimulation currentDoorwaySimulation;
+		[NonSerialized] private DoorwayLayout currentDoorwayLayout;
 		[NonSerialized] private bool timedGrowthRunning;
 		[NonSerialized] private double nextTimedGrowthStep;
 
@@ -88,6 +109,10 @@ namespace Game3.ProceduralEnvironment
 		public RoomSubdivisionLayout CurrentRoomSubdivisionLayout => currentRoomSubdivisionLayout;
 		public RoomGrowthReport CurrentRoomGrowthReport =>
 			currentRoomSubdivisionLayout != null ? currentRoomSubdivisionLayout.Report : null;
+		public DoorwayPlacementSimulation CurrentDoorwaySimulation => currentDoorwaySimulation;
+		public DoorwayLayout CurrentDoorwayLayout => currentDoorwayLayout;
+		public DoorwayGenerationReport CurrentDoorwayReport =>
+			currentDoorwayLayout != null ? currentDoorwayLayout.Report : null;
 		public bool AnimateCompetitiveGrowth
 		{
 			get => animateCompetitiveGrowth;
@@ -153,6 +178,18 @@ namespace Game3.ProceduralEnvironment
 					TryGenerateCompletedRoomLayout();
 					break;
 
+				case ProceduralPreviewMode.DoorwayAnalysis:
+					TryInitializeDoorwayPlacement(true);
+					break;
+
+				case ProceduralPreviewMode.DoorwayPlacement:
+					RegenerateDoorwaysOnCurrentLayout();
+					break;
+
+				case ProceduralPreviewMode.CompletedDoorways:
+					RegenerateDoorwaysOnCurrentLayout();
+					break;
+
 				default:
 					Debug.LogError($"Unknown procedural preview mode: {previewMode}.", this);
 					break;
@@ -198,6 +235,7 @@ namespace Game3.ProceduralEnvironment
 		public void PlanRoomsForCurrentClusters()
 		{
 			StopTimedGrowth();
+			ClearDoorwayState();
 			if (currentRoomGrowthSimulation != null)
 			{
 				currentRoomGrowthSimulation.RestorePlanningGrid();
@@ -255,6 +293,7 @@ namespace Game3.ProceduralEnvironment
 		public void AdvanceRoomGrowthOneStep()
 		{
 			StopTimedGrowth();
+			ClearDoorwayState();
 			previewMode = ProceduralPreviewMode.RoomGrowth;
 			if (currentRoomGrowthSimulation == null && !TryInitializeRoomGrowth())
 			{
@@ -281,6 +320,7 @@ namespace Game3.ProceduralEnvironment
 		public void RunRoomGrowthToCompletion()
 		{
 			StopTimedGrowth();
+			ClearDoorwayState();
 			if (currentRoomGrowthSimulation == null && !TryInitializeRoomGrowth())
 			{
 				return;
@@ -313,6 +353,7 @@ namespace Game3.ProceduralEnvironment
 		public void ReturnToRoomPlanning()
 		{
 			StopTimedGrowth();
+			ClearDoorwayState();
 			if (currentRoomGrowthSimulation != null)
 			{
 				currentRoomGrowthSimulation.RestorePlanningGrid();
@@ -324,6 +365,149 @@ namespace Game3.ProceduralEnvironment
 			{
 				currentGrid = currentRoomPlanningLayout.Grid;
 				previewMode = ProceduralPreviewMode.RoomPlanning;
+			}
+		}
+
+		[ContextMenu("Analyze Doorway Connections")]
+		public void AnalyzeDoorwayConnections()
+		{
+			previewMode = ProceduralPreviewMode.DoorwayAnalysis;
+			TryInitializeDoorwayPlacement(true);
+		}
+
+		[ContextMenu("Generate Doorway Backbone")]
+		public void GenerateDoorwayBackbone()
+		{
+			StopTimedGrowth();
+			if ((currentDoorwaySimulation == null ||
+			     (currentDoorwaySimulation.Phase != DoorwayPlacementPhase.InternalClusterConnectivity &&
+			      currentDoorwaySimulation.Phase != DoorwayPlacementPhase.GlobalConnectivity)) &&
+			    !TryInitializeDoorwayPlacement(true))
+			{
+				return;
+			}
+
+			currentDoorwaySimulation.RunBackboneToCompletion();
+			currentDoorwayLayout = currentDoorwaySimulation.CreateLayout();
+			previewMode = currentDoorwaySimulation.IsComplete
+				? ProceduralPreviewMode.CompletedDoorways
+				: ProceduralPreviewMode.DoorwayPlacement;
+			LogDoorwayLayout(currentDoorwayLayout, "Doorway backbone generated");
+		}
+
+		[ContextMenu("Advance One Doorway Step")]
+		public void AdvanceOneDoorwayStep()
+		{
+			StopTimedGrowth();
+			if (currentDoorwaySimulation == null && !TryInitializeDoorwayPlacement(true))
+			{
+				return;
+			}
+
+			DoorwayPlacementPhase previousPhase = currentDoorwaySimulation.Phase;
+			bool committed = currentDoorwaySimulation.AdvanceOneStep();
+			currentDoorwayLayout = currentDoorwaySimulation.CreateLayout();
+			previewMode = currentDoorwaySimulation.IsComplete
+				? ProceduralPreviewMode.CompletedDoorways
+				: ProceduralPreviewMode.DoorwayPlacement;
+			LogDoorwayStep(currentDoorwaySimulation, committed, previousPhase);
+			if (currentDoorwaySimulation.IsComplete || currentDoorwaySimulation.HasFailed)
+			{
+				LogDoorwayLayout(currentDoorwayLayout, "Doorway placement finished");
+			}
+		}
+
+		[ContextMenu("Complete Doorway Placement")]
+		public void CompleteDoorwayPlacement()
+		{
+			StopTimedGrowth();
+			if (currentDoorwaySimulation == null && !TryInitializeDoorwayPlacement(true))
+			{
+				return;
+			}
+
+			currentDoorwaySimulation.RunToCompletion();
+			currentDoorwayLayout = currentDoorwaySimulation.CreateLayout();
+			previewMode = currentDoorwaySimulation.IsComplete
+				? ProceduralPreviewMode.CompletedDoorways
+				: ProceduralPreviewMode.DoorwayPlacement;
+			LogDoorwayLayout(currentDoorwayLayout, "Doorway placement completed");
+		}
+
+		[ContextMenu("Clear Doorways")]
+		public void ClearDoorways()
+		{
+			StopTimedGrowth();
+			ClearDoorwayState();
+			if (currentRoomSubdivisionLayout != null)
+			{
+				currentGrid = currentRoomSubdivisionLayout.Grid;
+				previewMode = ProceduralPreviewMode.CompletedRooms;
+			}
+		}
+
+		[ContextMenu("Regenerate Doorways On Current Layout")]
+		public void RegenerateDoorwaysOnCurrentLayout()
+		{
+			previewMode = ProceduralPreviewMode.DoorwayPlacement;
+			if (!TryInitializeDoorwayPlacement(true))
+			{
+				return;
+			}
+
+			currentDoorwaySimulation.RunToCompletion();
+			currentDoorwayLayout = currentDoorwaySimulation.CreateLayout();
+			previewMode = currentDoorwaySimulation.IsComplete
+				? ProceduralPreviewMode.CompletedDoorways
+				: ProceduralPreviewMode.DoorwayPlacement;
+			LogDoorwayLayout(currentDoorwayLayout, "Doorways regenerated on current layout");
+		}
+
+		[ContextMenu("Generate Complete Environment")]
+		public void GenerateCompleteEnvironment()
+		{
+			StopTimedGrowth();
+			try
+			{
+				RoomGrowthSimulation roomSimulation = FloorLayoutGenerator.InitializeRoomGrowth(configuration);
+				roomSimulation.RunToCompletion();
+				RoomSubdivisionLayout roomLayout = roomSimulation.CreateLayout();
+				DoorwayPlacementSimulation doorwaySimulation =
+					FloorLayoutGenerator.InitializeDoorwayPlacement(roomLayout, configuration);
+				doorwaySimulation.RunToCompletion();
+				DoorwayLayout doorwayLayout = doorwaySimulation.CreateLayout();
+
+				ClearRoomPlanningState();
+				currentGrid = roomLayout.Grid;
+				currentSeedLayout = null;
+				currentCorridorLayout = null;
+				currentGrowthSimulation = null;
+				currentGrowthReport = roomLayout.RoomPlanningLayout.GrowthLayout.GrowthReport;
+				currentRoomPlanningLayout = roomLayout.RoomPlanningLayout;
+				currentRoomGrowthSimulation = roomSimulation;
+				currentRoomSubdivisionLayout = roomLayout;
+				currentDoorwaySimulation = doorwaySimulation;
+				currentDoorwayLayout = doorwayLayout;
+				previewMode = doorwaySimulation.IsComplete
+					? ProceduralPreviewMode.CompletedDoorways
+					: ProceduralPreviewMode.DoorwayPlacement;
+				LogDoorwayLayout(doorwayLayout, "Complete environment generated");
+			}
+			catch (Exception exception)
+			{
+				Debug.LogError($"Unable to generate the complete doorway environment: {exception.Message}", this);
+			}
+		}
+
+		[ContextMenu("Return To Completed Rooms")]
+		public void ReturnToCompletedRooms()
+		{
+			StopTimedGrowth();
+			ClearDoorwayState();
+			if (currentRoomSubdivisionLayout != null)
+			{
+				currentGrid = currentRoomSubdivisionLayout.Grid;
+				previewMode = ProceduralPreviewMode.CompletedRooms;
 			}
 		}
 
@@ -583,6 +767,7 @@ namespace Game3.ProceduralEnvironment
 						FloorLayoutGenerator.InitializeRoomGrowth(
 							currentRoomPlanningLayout,
 							configuration);
+					ClearDoorwayState();
 					currentRoomGrowthSimulation = replacementFromCurrentPlan;
 					currentRoomSubdivisionLayout = replacementFromCurrentPlan.CreateLayout();
 					currentGrid = replacementFromCurrentPlan.Grid;
@@ -595,6 +780,7 @@ namespace Game3.ProceduralEnvironment
 				RoomGrowthSimulation replacement = FloorLayoutGenerator.InitializeRoomGrowth(
 					planningLayout,
 					configuration);
+				ClearDoorwayState();
 				if (currentRoomPlanningLayout == null)
 				{
 					currentGrowthSimulation = null;
@@ -646,8 +832,63 @@ namespace Game3.ProceduralEnvironment
 			}
 		}
 
+		private bool TryInitializeDoorwayPlacement(bool reuseCurrentRoomLayout)
+		{
+			StopTimedGrowth();
+			try
+			{
+				RoomSubdivisionLayout sourceLayout = reuseCurrentRoomLayout &&
+				                                     currentRoomSubdivisionLayout != null &&
+				                                     currentRoomSubdivisionLayout.Report.IsComplete
+					? currentRoomSubdivisionLayout
+					: null;
+				RoomGrowthSimulation replacementRoomSimulation = null;
+				if (sourceLayout == null)
+				{
+					replacementRoomSimulation = FloorLayoutGenerator.InitializeRoomGrowth(configuration);
+					replacementRoomSimulation.RunToCompletion();
+					sourceLayout = replacementRoomSimulation.CreateLayout();
+				}
+
+				DoorwayPlacementSimulation replacement =
+					FloorLayoutGenerator.InitializeDoorwayPlacement(sourceLayout, configuration);
+				DoorwayLayout replacementLayout = replacement.CreateLayout();
+
+				if (replacementRoomSimulation != null)
+				{
+					ClearRoomPlanningState();
+					currentGrid = sourceLayout.Grid;
+					currentSeedLayout = null;
+					currentCorridorLayout = null;
+					currentGrowthSimulation = null;
+					currentGrowthReport = sourceLayout.RoomPlanningLayout.GrowthLayout.GrowthReport;
+					currentRoomPlanningLayout = sourceLayout.RoomPlanningLayout;
+					currentRoomGrowthSimulation = replacementRoomSimulation;
+					currentRoomSubdivisionLayout = sourceLayout;
+				}
+
+				currentGrid = sourceLayout.Grid;
+				currentDoorwaySimulation = replacement;
+				currentDoorwayLayout = replacementLayout;
+				LogDoorwayAnalysis(replacement.Analysis);
+				return true;
+			}
+			catch (Exception exception)
+			{
+				Debug.LogError($"Unable to initialize doorway placement: {exception.Message}", this);
+				return false;
+			}
+		}
+
+		private void ClearDoorwayState()
+		{
+			currentDoorwaySimulation = null;
+			currentDoorwayLayout = null;
+		}
+
 		private void ClearRoomGrowthState(bool restorePlanningGrid)
 		{
+			ClearDoorwayState();
 			if (restorePlanningGrid && currentRoomGrowthSimulation != null)
 			{
 				currentRoomGrowthSimulation.RestorePlanningGrid();
@@ -816,7 +1057,11 @@ namespace Game3.ProceduralEnvironment
 				DrawCorridors(currentCorridorLayout, worldOrigin, thickness);
 			}
 
-			if (currentRoomGrowthSimulation != null)
+			if (currentDoorwaySimulation != null)
+			{
+				DrawDoorwayState(currentDoorwaySimulation, worldOrigin, thickness);
+			}
+			else if (currentRoomGrowthSimulation != null)
 			{
 				DrawRoomGrowthState(currentRoomGrowthSimulation, worldOrigin, thickness);
 			}
@@ -1018,6 +1263,399 @@ namespace Game3.ProceduralEnvironment
 					worldOrigin);
 				Gizmos.DrawWireCube(center + Vector3.up * gridThickness, patchCellSize);
 			}
+		}
+
+		private void DrawDoorwayState(
+			DoorwayPlacementSimulation simulation,
+			Vector3 worldOrigin,
+			float gridThickness)
+		{
+			FloorGrid grid = simulation.Grid;
+			float elevation = gridThickness * 3f;
+			if (showPotentialDoorways)
+			{
+				Gizmos.color = new Color(0.15f, 0.75f, 1f, 0.38f);
+				for (int segmentIndex = 0;
+				     segmentIndex < simulation.Analysis.BoundarySegments.Count;
+				     segmentIndex++)
+				{
+					SharedBoundarySegment segment = simulation.Analysis.BoundarySegments[segmentIndex];
+					for (int edgeIndex = 0; edgeIndex < segment.Edges.Count; edgeIndex++)
+					{
+						DrawGridEdgeLine(grid, segment.Edges[edgeIndex].Edge, worldOrigin, elevation);
+					}
+				}
+
+				if (previewMode == ProceduralPreviewMode.DoorwayAnalysis)
+				{
+					Gizmos.color = new Color(0.3f, 0.9f, 1f, 0.55f);
+					for (int candidateIndex = 0;
+					     candidateIndex < simulation.Analysis.Candidates.Count;
+					     candidateIndex++)
+					{
+						DoorwayCandidate candidate = simulation.Analysis.Candidates[candidateIndex];
+						if (!simulation.IsCandidateAvailable(candidate.Id))
+						{
+							continue;
+						}
+
+						Vector3 midpoint = CalculateDoorwayMidpoint(
+							grid,
+							candidate,
+							worldOrigin,
+							elevation + gridThickness);
+						Gizmos.DrawSphere(midpoint, grid.CellSize * 0.025f);
+					}
+				}
+			}
+
+			for (int doorwayIndex = 0; doorwayIndex < simulation.Doorways.Count; doorwayIndex++)
+			{
+				PlacedDoorway doorway = simulation.Doorways[doorwayIndex];
+				Gizmos.color = GetDoorwayPurposeColor(doorway.Purpose);
+				for (int edgeIndex = 0; edgeIndex < doorway.Candidate.Edges.Count; edgeIndex++)
+				{
+					DrawDoorwayOpening(
+						grid,
+						doorway.Candidate.Edges[edgeIndex].Edge,
+						worldOrigin,
+						elevation,
+						gridThickness);
+				}
+			}
+
+			if (showDoorwayConnectivityGraph)
+			{
+				DrawDoorwayGraph(simulation, worldOrigin, elevation + gridThickness * 2f);
+			}
+
+			if (showCorridorFrontage)
+			{
+				DrawCorridorFrontage(simulation, worldOrigin, elevation + gridThickness * 1.5f);
+			}
+
+			if (showInternalClusterConnectivity)
+			{
+				DrawInternalClusterConnectivity(simulation, worldOrigin, gridThickness);
+			}
+
+			if (highlightDoorwayDiagnostics)
+			{
+				DrawDoorwayDiagnosticRooms(simulation, worldOrigin, gridThickness);
+			}
+		}
+
+		private static void DrawGridEdgeLine(
+			FloorGrid grid,
+			GridEdge edge,
+			Vector3 worldOrigin,
+			float elevation)
+		{
+			Vector3 start = GridLatticeToWorld(grid, edge.LowerLeft, worldOrigin, elevation);
+			Vector2Int endCoordinate = edge.Orientation == BoundaryOrientation.Horizontal
+				? edge.LowerLeft + Vector2Int.right
+				: edge.LowerLeft + Vector2Int.up;
+			Vector3 end = GridLatticeToWorld(grid, endCoordinate, worldOrigin, elevation);
+			Gizmos.DrawLine(start, end);
+		}
+
+		private static void DrawDoorwayOpening(
+			FloorGrid grid,
+			GridEdge edge,
+			Vector3 worldOrigin,
+			float elevation,
+			float gridThickness)
+		{
+			Vector3 start = GridLatticeToWorld(grid, edge.LowerLeft, worldOrigin, elevation);
+			Vector2Int endCoordinate = edge.Orientation == BoundaryOrientation.Horizontal
+				? edge.LowerLeft + Vector2Int.right
+				: edge.LowerLeft + Vector2Int.up;
+			Vector3 end = GridLatticeToWorld(grid, endCoordinate, worldOrigin, elevation);
+			Vector3 center = (start + end) * 0.5f;
+			Vector3 size = edge.Orientation == BoundaryOrientation.Horizontal
+				? new Vector3(grid.CellSize * 0.92f, gridThickness * 5f, grid.CellSize * 0.09f)
+				: new Vector3(grid.CellSize * 0.09f, gridThickness * 5f, grid.CellSize * 0.92f);
+			Gizmos.DrawCube(center, size);
+		}
+
+		private static void DrawDoorwayGraph(
+			DoorwayPlacementSimulation simulation,
+			Vector3 worldOrigin,
+			float elevation)
+		{
+			FloorGrid grid = simulation.Grid;
+			Gizmos.color = new Color(0.25f, 0.65f, 1f, 0.45f);
+			for (int componentIndex = 0;
+			     componentIndex < simulation.Analysis.CorridorComponents.Count;
+			     componentIndex++)
+			{
+				CorridorComponent component = simulation.Analysis.CorridorComponents[componentIndex];
+				for (int cellIndex = 0; cellIndex < component.Cells.Count; cellIndex++)
+				{
+					Vector3 center = grid.GridToWorldCenter(component.Cells[cellIndex], worldOrigin);
+					Gizmos.DrawWireCube(
+						center + Vector3.up * elevation,
+						new Vector3(grid.CellSize * 0.34f, grid.CellSize * 0.03f, grid.CellSize * 0.34f));
+				}
+			}
+
+			Dictionary<int, Vector3> roomCenters = new Dictionary<int, Vector3>();
+			for (int roomIndex = 0; roomIndex < simulation.RoomSubdivisionLayout.Rooms.Count; roomIndex++)
+			{
+				FloorRoom room = simulation.RoomSubdivisionLayout.Rooms[roomIndex];
+				Vector3 center = CalculateRoomCenter(grid, room, worldOrigin) + Vector3.up * elevation;
+				roomCenters.Add(room.Id, center);
+				Gizmos.color = ProceduralDebugPalette.GetRoomColor(room.ClusterId, room.ShadeIndex);
+				Gizmos.DrawSphere(center, grid.CellSize * 0.1f);
+			}
+
+			for (int doorwayIndex = 0; doorwayIndex < simulation.Doorways.Count; doorwayIndex++)
+			{
+				PlacedDoorway doorway = simulation.Doorways[doorwayIndex];
+				Vector3 midpoint = CalculateDoorwayMidpoint(grid, doorway.Candidate, worldOrigin, elevation);
+				Color linkColor = GetDoorwayPurposeColor(doorway.Purpose);
+				linkColor.a = 0.75f;
+				Gizmos.color = linkColor;
+				DrawSpaceToDoorLink(grid, doorway.FirstSpace, doorway.Candidate, true, roomCenters, midpoint, worldOrigin, elevation);
+				DrawSpaceToDoorLink(grid, doorway.SecondSpace, doorway.Candidate, false, roomCenters, midpoint, worldOrigin, elevation);
+			}
+		}
+
+		private static void DrawSpaceToDoorLink(
+			FloorGrid grid,
+			NavigationSpace space,
+			DoorwayCandidate candidate,
+			bool firstSpace,
+			IReadOnlyDictionary<int, Vector3> roomCenters,
+			Vector3 doorwayMidpoint,
+			Vector3 worldOrigin,
+			float elevation)
+		{
+			if (space.Kind == NavigationSpaceKind.Room)
+			{
+				Gizmos.DrawLine(roomCenters[space.Id], doorwayMidpoint);
+				return;
+			}
+
+			DoorwayEdge middleEdge = candidate.Edges[candidate.Edges.Count / 2];
+			Vector2Int corridorCell = firstSpace ? middleEdge.FirstCell : middleEdge.SecondCell;
+			Vector3 corridorCenter = grid.GridToWorldCenter(corridorCell, worldOrigin) + Vector3.up * elevation;
+			Gizmos.DrawLine(doorwayMidpoint, corridorCenter);
+		}
+
+		private void DrawDoorwayDiagnosticRooms(
+			DoorwayPlacementSimulation simulation,
+			Vector3 worldOrigin,
+			float gridThickness)
+		{
+			for (int roomIndex = 0; roomIndex < simulation.RoomSubdivisionLayout.Rooms.Count; roomIndex++)
+			{
+				FloorRoom room = simulation.RoomSubdivisionLayout.Rooms[roomIndex];
+				int entranceCount = simulation.GetEntranceCount(room.Id);
+				int neighborCount = simulation.GetDistinctNeighborCount(room.Id);
+				bool belowMinimum = entranceCount < configuration.MinimumEntrancesPerRoom;
+				if (!belowMinimum && neighborCount > 1)
+				{
+					continue;
+				}
+
+				Gizmos.color = belowMinimum
+					? new Color(1f, 0.05f, 0.05f, 0.8f)
+					: new Color(1f, 0.85f, 0.05f, 0.7f);
+				for (int cellIndex = 0; cellIndex < room.OwnedCells.Count; cellIndex++)
+				{
+					Vector3 center = simulation.Grid.GridToWorldCenter(room.OwnedCells[cellIndex], worldOrigin);
+					Gizmos.DrawWireCube(
+						center + Vector3.up * gridThickness * 1.5f,
+						new Vector3(
+							simulation.Grid.CellSize * 0.84f,
+							gridThickness * 3f,
+							simulation.Grid.CellSize * 0.84f));
+				}
+			}
+		}
+
+		private static void DrawCorridorFrontage(
+			DoorwayPlacementSimulation simulation,
+			Vector3 worldOrigin,
+			float elevation)
+		{
+			HashSet<GridEdge> usableEdges = new HashSet<GridEdge>();
+			for (int candidateIndex = 0; candidateIndex < simulation.Analysis.Candidates.Count; candidateIndex++)
+			{
+				DoorwayCandidate candidate = simulation.Analysis.Candidates[candidateIndex];
+				if (candidate.FirstSpace.Kind != NavigationSpaceKind.CorridorComponent &&
+				    candidate.SecondSpace.Kind != NavigationSpaceKind.CorridorComponent)
+				{
+					continue;
+				}
+
+				for (int edgeIndex = 0; edgeIndex < candidate.Edges.Count; edgeIndex++)
+				{
+					usableEdges.Add(candidate.Edges[edgeIndex].Edge);
+				}
+			}
+
+			for (int segmentIndex = 0; segmentIndex < simulation.Analysis.BoundarySegments.Count; segmentIndex++)
+			{
+				SharedBoundarySegment segment = simulation.Analysis.BoundarySegments[segmentIndex];
+				if (segment.FirstSpace.Kind != NavigationSpaceKind.CorridorComponent &&
+				    segment.SecondSpace.Kind != NavigationSpaceKind.CorridorComponent)
+				{
+					continue;
+				}
+
+				for (int edgeIndex = 0; edgeIndex < segment.Edges.Count; edgeIndex++)
+				{
+					GridEdge edge = segment.Edges[edgeIndex].Edge;
+					Gizmos.color = usableEdges.Contains(edge)
+						? new Color(0.1f, 1f, 0.65f, 0.9f)
+						: new Color(0.1f, 0.45f, 1f, 0.55f);
+					DrawGridEdgeLine(simulation.Grid, edge, worldOrigin, elevation);
+				}
+			}
+		}
+
+		private static void DrawInternalClusterConnectivity(
+			DoorwayPlacementSimulation simulation,
+			Vector3 worldOrigin,
+			float gridThickness)
+		{
+			Dictionary<int, List<FloorRoom>> roomsByCluster = new Dictionary<int, List<FloorRoom>>();
+			for (int roomIndex = 0; roomIndex < simulation.RoomSubdivisionLayout.Rooms.Count; roomIndex++)
+			{
+				FloorRoom room = simulation.RoomSubdivisionLayout.Rooms[roomIndex];
+				List<FloorRoom> rooms;
+				if (!roomsByCluster.TryGetValue(room.ClusterId, out rooms))
+				{
+					rooms = new List<FloorRoom>();
+					roomsByCluster.Add(room.ClusterId, rooms);
+				}
+				rooms.Add(room);
+			}
+
+			foreach (KeyValuePair<int, List<FloorRoom>> clusterPair in roomsByCluster)
+			{
+				if (simulation.GetInternalComponentCount(clusterPair.Key) <= 1)
+				{
+					continue;
+				}
+
+				Dictionary<int, List<int>> adjacency = new Dictionary<int, List<int>>();
+				for (int roomIndex = 0; roomIndex < clusterPair.Value.Count; roomIndex++)
+				{
+					adjacency.Add(clusterPair.Value[roomIndex].Id, new List<int>());
+				}
+				for (int doorwayIndex = 0; doorwayIndex < simulation.Doorways.Count; doorwayIndex++)
+				{
+					PlacedDoorway doorway = simulation.Doorways[doorwayIndex];
+					if (doorway.FirstSpace.Kind != NavigationSpaceKind.Room ||
+					    doorway.SecondSpace.Kind != NavigationSpaceKind.Room ||
+					    !adjacency.ContainsKey(doorway.FirstSpace.Id) ||
+					    !adjacency.ContainsKey(doorway.SecondSpace.Id))
+					{
+						continue;
+					}
+					adjacency[doorway.FirstSpace.Id].Add(doorway.SecondSpace.Id);
+					adjacency[doorway.SecondSpace.Id].Add(doorway.FirstSpace.Id);
+				}
+
+				HashSet<int> visited = new HashSet<int>();
+				int componentIndex = 0;
+				for (int roomIndex = 0; roomIndex < clusterPair.Value.Count; roomIndex++)
+				{
+					FloorRoom startRoom = clusterPair.Value[roomIndex];
+					if (!visited.Add(startRoom.Id)) continue;
+					Queue<int> queue = new Queue<int>();
+					queue.Enqueue(startRoom.Id);
+					Color color = ColorForId(clusterPair.Key * 17 + componentIndex, 0.06f, 0.9f, 1f);
+					while (queue.Count > 0)
+					{
+						int roomId = queue.Dequeue();
+						FloorRoom room;
+						if (!simulation.TryGetRoom(roomId, out room)) continue;
+						Gizmos.color = color;
+						for (int cellIndex = 0; cellIndex < room.OwnedCells.Count; cellIndex++)
+						{
+							Vector3 center = simulation.Grid.GridToWorldCenter(room.OwnedCells[cellIndex], worldOrigin);
+							Gizmos.DrawWireCube(center + Vector3.up * gridThickness * 2f,
+								new Vector3(simulation.Grid.CellSize * 0.72f, gridThickness * 4f, simulation.Grid.CellSize * 0.72f));
+						}
+						for (int neighborIndex = 0; neighborIndex < adjacency[roomId].Count; neighborIndex++)
+						{
+							int neighbor = adjacency[roomId][neighborIndex];
+							if (visited.Add(neighbor)) queue.Enqueue(neighbor);
+						}
+					}
+					componentIndex++;
+				}
+			}
+		}
+
+		private static Color GetDoorwayPurposeColor(DoorwayPurpose purpose)
+		{
+			switch (purpose)
+			{
+				case DoorwayPurpose.InternalClusterBackbone:
+					return new Color(0.05f, 1f, 0.65f);
+				case DoorwayPurpose.GlobalBackbone:
+					return new Color(0.05f, 1f, 1f);
+				case DoorwayPurpose.RequiredEntrance:
+					return new Color(1f, 0.9f, 0.1f);
+				case DoorwayPurpose.CorridorFrontage:
+					return new Color(0.25f, 0.55f, 1f);
+				case DoorwayPurpose.LongShortcut:
+					return new Color(1f, 0.2f, 0.65f);
+				default:
+					return new Color(1f, 0.45f, 0.05f);
+			}
+		}
+
+		private static Vector3 CalculateRoomCenter(
+			FloorGrid grid,
+			FloorRoom room,
+			Vector3 worldOrigin)
+		{
+			Vector3 total = Vector3.zero;
+			for (int cellIndex = 0; cellIndex < room.OwnedCells.Count; cellIndex++)
+			{
+				total += grid.GridToWorldCenter(room.OwnedCells[cellIndex], worldOrigin);
+			}
+
+			return total / Math.Max(1, room.OwnedCells.Count);
+		}
+
+		private static Vector3 CalculateDoorwayMidpoint(
+			FloorGrid grid,
+			DoorwayCandidate candidate,
+			Vector3 worldOrigin,
+			float elevation)
+		{
+			Vector3 total = Vector3.zero;
+			for (int edgeIndex = 0; edgeIndex < candidate.Edges.Count; edgeIndex++)
+			{
+				GridEdge edge = candidate.Edges[edgeIndex].Edge;
+				Vector3 start = GridLatticeToWorld(grid, edge.LowerLeft, worldOrigin, elevation);
+				Vector2Int endCoordinate = edge.Orientation == BoundaryOrientation.Horizontal
+					? edge.LowerLeft + Vector2Int.right
+					: edge.LowerLeft + Vector2Int.up;
+				Vector3 end = GridLatticeToWorld(grid, endCoordinate, worldOrigin, elevation);
+				total += (start + end) * 0.5f;
+			}
+
+			return total / Math.Max(1, candidate.Edges.Count);
+		}
+
+		private static Vector3 GridLatticeToWorld(
+			FloorGrid grid,
+			Vector2Int lattice,
+			Vector3 worldOrigin,
+			float elevation)
+		{
+			return worldOrigin + new Vector3(
+				lattice.x * grid.CellSize,
+				elevation,
+				lattice.y * grid.CellSize);
 		}
 
 		private void LogSeedLayout(ClusterSeedLayout layout)
@@ -1424,6 +2062,213 @@ namespace Game3.ProceduralEnvironment
 			Debug.Log(message.ToString(), this);
 		}
 
+		private void LogDoorwayAnalysis(DoorwayAnalysis analysis)
+		{
+			StringBuilder message = new StringBuilder();
+			int frontageRooms = 0;
+			int usableFrontageEdges = 0;
+			int corridorDoorCapacity = 0;
+			for (int frontageIndex = 0; frontageIndex < analysis.RoomFrontages.Count; frontageIndex++)
+			{
+				RoomCorridorFrontage frontage = analysis.RoomFrontages[frontageIndex];
+				if (frontage.CorridorAdjacentEdges > 0) frontageRooms++;
+				usableFrontageEdges += frontage.UsableCorridorEdges;
+				corridorDoorCapacity += frontage.MaximumNonconflictingDoorCapacity;
+			}
+			message.AppendLine("Doorway analysis initialized");
+			message.Append("Rooms: ").Append(analysis.SourceLayout.Rooms.Count)
+				.Append(" | corridor components: ").Append(analysis.CorridorComponents.Count)
+				.Append(" | boundary segments: ").Append(analysis.BoundarySegments.Count)
+				.Append(" | potential connections: ").Append(analysis.Connections.Count)
+				.Append(" | physical candidates: ").Append(analysis.Candidates.Count)
+				.AppendLine();
+			message.Append("Width rejections: ").Append(analysis.WidthRejections)
+				.Append(" | corner-clearance rejections: ").Append(analysis.CornerClearanceRejections);
+			message.AppendLine()
+				.Append("Corridor-frontage rooms: ").Append(frontageRooms)
+				.Append(" | usable frontage edges: ").Append(usableFrontageEdges)
+				.Append(" | nonconflicting corridor-door capacity: ").Append(corridorDoorCapacity);
+			Debug.Log(message.ToString(), this);
+		}
+
+		private void LogDoorwayStep(
+			DoorwayPlacementSimulation simulation,
+			bool committed,
+			DoorwayPlacementPhase previousPhase)
+		{
+			StringBuilder message = new StringBuilder();
+			message.Append("Doorway step | committed: ").Append(committed)
+				.Append(" | phase: ").Append(simulation.Phase)
+				.Append(" | placed: ").Append(simulation.Doorways.Count)
+				.Append(" | backbone: ").Append(simulation.BackboneDoorwaysPlaced)
+				.Append(" | additional: ").Append(simulation.AdditionalConnectionsPlaced)
+				.Append('/').Append(simulation.AdditionalConnectionBudget)
+				.AppendLine();
+			if (previousPhase != simulation.Phase)
+			{
+				message.Append("Phase transition: ").Append(previousPhase)
+					.Append(" -> ").Append(simulation.Phase)
+					.AppendLine();
+			}
+
+			PlacedDoorway doorway = simulation.LastPlacedDoorway;
+			if (committed && doorway != null)
+			{
+				message.Append("Door ").Append(doorway.Id)
+					.Append(" | ").Append(doorway.FirstSpace)
+					.Append(" <-> ").Append(doorway.SecondSpace)
+					.Append(" | purpose ").Append(doorway.Purpose)
+					.Append(" | width ").Append(doorway.WidthCells)
+					.Append(" | start ").Append(doorway.StartEdge)
+					.Append(" | existing route ").Append(doorway.ExistingRouteLength)
+					.Append(" | shortcut savings ").Append(doorway.ShortcutSavings);
+			}
+
+			Debug.Log(message.ToString(), this);
+		}
+
+		private void LogDoorwayLayout(DoorwayLayout layout, string title)
+		{
+			DoorwayGenerationReport report = layout.Report;
+			StringBuilder message = new StringBuilder();
+			message.AppendLine(title);
+			message.Append("Phase: ").Append(report.Phase)
+				.Append(" | status: ").Append(report.Status)
+				.Append(" | rooms: ").Append(report.RoomCount)
+				.Append(" | corridor components: ").Append(report.CorridorComponentCount)
+				.AppendLine();
+			message.Append("Segments: ").Append(report.BoundarySegmentCount)
+				.Append(" | connections: ").Append(report.PotentialConnectionCount)
+				.Append(" | candidates: ").Append(report.CandidateCount)
+				.Append(" | regions initial/potential/connectivity/final: ")
+				.Append(report.InitialRegionCount).Append('/')
+				.Append(report.PotentialGraphRegionCount).Append('/')
+				.Append(report.RegionsAfterConnectivity).Append('/')
+				.Append(report.FinalRegionCount)
+				.AppendLine();
+			message.Append("Doorways: ").Append(report.TotalDoorways)
+				.Append(" | internal backbone: ").Append(report.InternalBackboneDoorways)
+				.Append(" | global backbone: ").Append(report.GlobalBackboneDoorways)
+				.Append(" | required entrances: ").Append(report.RequiredEntranceDoorways)
+				.Append(" | frontage: ").Append(report.FrontageDoorways)
+				.Append(" | local loops: ").Append(report.LocalLoopDoorways)
+				.Append(" (short ").Append(report.ShortLoopDoorways)
+				.Append(", moderate ").Append(report.ModerateLoopDoorways).Append(')')
+				.Append(" | long shortcuts: ").Append(report.LongShortcutDoorways)
+				.Append(" | room-room: ").Append(report.RoomToRoomDoorways)
+				.Append(" | room-corridor: ").Append(report.RoomToCorridorDoorways)
+				.Append(" | cross-cluster: ").Append(report.CrossClusterDoorways)
+				.AppendLine();
+			message.Append("Entrance distribution 0/1/2/3+: ")
+				.Append(report.RoomsWithZeroEntrances).Append('/')
+				.Append(report.RoomsWithOneEntrance).Append('/')
+				.Append(report.RoomsWithTwoEntrances).Append('/')
+				.Append(report.RoomsWithThreeOrMoreEntrances)
+				.Append(" | multiple sides: ").Append(report.RoomsWithMultipleEntranceSides)
+				.Append(" | outside main component: ").Append(report.RoomsOutsideMainComponent)
+				.AppendLine();
+			message.Append("Hard requirements | rooms below minimum: ").Append(report.RoomsBelowMinimum)
+				.Append(" | one distinct neighbor: ").Append(report.RoomsWithOneDistinctNeighbor)
+				.Append(" | internally disconnected clusters: ").Append(report.InternallyDisconnectedClusters)
+				.Append(" | frontage targets met: ").Append(report.RoomsMeetingCorridorPreference)
+				.Append('/').Append(report.RoomsWithCorridorFrontage)
+				.Append(" | relocations: ").Append(report.DoorwayRelocations)
+				.AppendLine();
+			message.Append("Additional budget: ").Append(report.AdditionalConnectionsPlaced)
+				.Append('/').Append(report.AdditionalConnectionBudget)
+				.Append(" | dynamic rejections: ").Append(report.Rejections.Total)
+				.Append(" | width rejections: ").Append(report.WidthRejections)
+				.Append(" | corner rejections: ").Append(report.CornerClearanceRejections)
+				.AppendLine();
+			message.Append("Constraint failures geometry/configuration/bounded-search: ")
+				.Append(report.GeometryImpossibleFailures).Append('/')
+				.Append(report.ConfigurationConflictFailures).Append('/')
+				.Append(report.BoundedSearchFailures)
+				.AppendLine();
+
+			if (!string.IsNullOrEmpty(report.FailureReason))
+			{
+				message.Append("Failure: ").Append(report.FailureReason).AppendLine();
+			}
+
+			for (int warningIndex = 0; warningIndex < report.Warnings.Count; warningIndex++)
+			{
+				message.Append("Warning: ").Append(report.Warnings[warningIndex]).AppendLine();
+			}
+
+			for (int failureIndex = 0; failureIndex < report.ConstraintFailures.Count; failureIndex++)
+			{
+				DoorwayConstraintFailure failure = report.ConstraintFailures[failureIndex];
+				message.Append("Constraint ").Append(failure.Kind)
+					.Append(" | room ").Append(failure.RoomId)
+					.Append(" | cluster ").Append(failure.ClusterId)
+					.Append(" | ").Append(failure.Message)
+					.AppendLine();
+			}
+
+			for (int clusterIndex = 0; clusterIndex < report.ClusterMetrics.Count; clusterIndex++)
+			{
+				ClusterDoorwayMetrics cluster = report.ClusterMetrics[clusterIndex];
+				message.Append("Cluster ").Append(cluster.ClusterId)
+					.Append(" | rooms ").Append(cluster.RoomCount)
+					.Append(" | internal components ").Append(cluster.InternalComponentCount)
+					.Append(" | internal doors ").Append(cluster.InternalDoorways)
+					.Append(" | cross-cluster doors ").Append(cluster.CrossClusterDoorways)
+					.Append(" | corridor doors ").Append(cluster.CorridorDoorways)
+					.Append(" | rooms below minimum ").Append(cluster.RoomsBelowMinimum)
+					.AppendLine();
+			}
+
+			for (int roomIndex = 0; roomIndex < report.RoomMetrics.Count; roomIndex++)
+			{
+				RoomDoorwayMetrics room = report.RoomMetrics[roomIndex];
+				message.Append("Room ").Append(room.RoomId)
+					.Append(" | cluster ").Append(room.ClusterId)
+					.Append(" | doors ").Append(room.DoorwayCount)
+					.Append(" | neighbors ").Append(room.DistinctNeighbors.Count)
+					.Append(" | sides ");
+				for (int sideIndex = 0; sideIndex < room.DoorwaySides.Count; sideIndex++)
+				{
+					if (sideIndex > 0) message.Append(',');
+					message.Append(room.DoorwaySides[sideIndex]);
+				}
+				message.Append(" | internal/cross/corridor ")
+					.Append(room.InternalRoomConnections).Append('/')
+					.Append(room.CrossClusterConnections).Append('/')
+					.Append(room.CorridorConnections)
+					.Append(" | minimum/target deficit ")
+					.Append(room.MinimumEntranceDeficit).Append('/')
+					.Append(room.TargetEntranceDeficit)
+					.Append(" | remaining capacity ").Append(room.RemainingPhysicalDoorCapacity)
+					.Append(" | corridor frontage ").Append(room.CorridorFrontageEdges)
+					.Append('/').Append(room.TotalPerimeterEdges)
+					.Append(" (").Append((room.CorridorFrontageProportion * 100f).ToString("0.#")).Append("%)")
+					.Append(" | usable ").Append(room.UsableCorridorFrontageEdges)
+					.Append(" | corridor target ").Append(room.CorridorConnections).Append('/').Append(room.DesiredCorridorDoors)
+					.AppendLine();
+				for (int warningIndex = 0; warningIndex < room.Warnings.Count; warningIndex++)
+				{
+					message.Append("  Warning: ").Append(room.Warnings[warningIndex]).AppendLine();
+				}
+			}
+
+			for (int doorwayIndex = 0; doorwayIndex < report.DoorwayMetrics.Count; doorwayIndex++)
+			{
+				DoorwayPlacementMetrics doorway = report.DoorwayMetrics[doorwayIndex];
+				message.Append("Door ").Append(doorway.DoorwayId)
+					.Append(" | candidate ").Append(doorway.CandidateId)
+					.Append(" | ").Append(doorway.FirstSpace)
+					.Append(" <-> ").Append(doorway.SecondSpace)
+					.Append(" | purpose ").Append(doorway.Purpose)
+					.Append(" | width ").Append(doorway.WidthCells)
+					.Append(" | prior route ").Append(doorway.ExistingRouteLength)
+					.Append(" | savings ").Append(doorway.ShortcutSavings)
+					.AppendLine();
+			}
+
+			Debug.Log(message.ToString(), this);
+		}
+
 		private static void AppendClusterGrowthStates(
 			StringBuilder message,
 			IReadOnlyList<FloorCluster> clusters)
@@ -1459,6 +2304,12 @@ namespace Game3.ProceduralEnvironment
 
 				case CellType.Room:
 					FloorRoom room;
+					if (currentDoorwaySimulation != null &&
+					    currentDoorwaySimulation.TryGetRoom(cell.RoomId, out room))
+					{
+						return ProceduralDebugPalette.GetRoomColor(room.ClusterId, room.ShadeIndex);
+					}
+
 					if (currentRoomGrowthSimulation != null &&
 					    currentRoomGrowthSimulation.TryGetRoom(cell.RoomId, out room))
 					{

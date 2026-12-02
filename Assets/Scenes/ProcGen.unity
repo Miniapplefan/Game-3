@@ -1543,10 +1543,26 @@ MonoBehaviour:
     minimumRoomGrowthPatchDepth: 2
     maximumRoomGrowthPatchDepth: 8
     maximumRoomGrowthIterations: 20000
-  previewMode: 6
+    doorwayRandomSeed: 12345
+    preferredDoorwayWidth: 3
+    minimumDoorwayWidth: 2
+    minimumDoorwayCornerClearance: 1
+    minimumDoorwaySpacing: 2
+    targetEntrancesPerRoom: 10
+    minimumEntrancesPerRoom: 2
+    maximumEntrancesPerRoom: 10
+    additionalDoorwayConnectionProbability: 1
+    corridorFrontageInfluence: 1
+    maximumPreferredCorridorDoorsPerRoom: 10
+  previewMode: 9
   cellFillRatio: 0.92
   animateCompetitiveGrowth: 1
   growthStepIntervalSeconds: 0.01
+  showPotentialDoorways: 1
+  showDoorwayConnectivityGraph: 1
+  highlightDoorwayDiagnostics: 1
+  showInternalClusterConnectivity: 0
+  showCorridorFrontage: 0
 --- !u!4 &1163218827
 Transform:
   m_ObjectHideFlags: 0
@@ -11175,7 +11191,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 2857187716034250571, guid: 76a523dc554bb4ec1bd9351646b8093f, type: 3}
       propertyPath: field of view
-      value: 153.56601
+      value: 147.24615
       objectReference: {fileID: 0}
     - target: {fileID: 2857187716034250571, guid: 76a523dc554bb4ec1bd9351646b8093f, type: 3}
       propertyPath: m_TargetTexture
