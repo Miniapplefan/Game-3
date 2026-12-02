@@ -113,6 +113,7 @@ namespace Game3.ProceduralEnvironment
 		public DoorwayLayout CurrentDoorwayLayout => currentDoorwayLayout;
 		public DoorwayGenerationReport CurrentDoorwayReport =>
 			currentDoorwayLayout != null ? currentDoorwayLayout.Report : null;
+		public event Action<DoorwayLayout> CurrentDoorwayLayoutChanged;
 		public bool AnimateCompetitiveGrowth
 		{
 			get => animateCompetitiveGrowth;
@@ -388,7 +389,7 @@ namespace Game3.ProceduralEnvironment
 			}
 
 			currentDoorwaySimulation.RunBackboneToCompletion();
-			currentDoorwayLayout = currentDoorwaySimulation.CreateLayout();
+			SetDoorwayState(currentDoorwaySimulation, currentDoorwaySimulation.CreateLayout());
 			previewMode = currentDoorwaySimulation.IsComplete
 				? ProceduralPreviewMode.CompletedDoorways
 				: ProceduralPreviewMode.DoorwayPlacement;
@@ -406,7 +407,7 @@ namespace Game3.ProceduralEnvironment
 
 			DoorwayPlacementPhase previousPhase = currentDoorwaySimulation.Phase;
 			bool committed = currentDoorwaySimulation.AdvanceOneStep();
-			currentDoorwayLayout = currentDoorwaySimulation.CreateLayout();
+			SetDoorwayState(currentDoorwaySimulation, currentDoorwaySimulation.CreateLayout());
 			previewMode = currentDoorwaySimulation.IsComplete
 				? ProceduralPreviewMode.CompletedDoorways
 				: ProceduralPreviewMode.DoorwayPlacement;
@@ -427,7 +428,7 @@ namespace Game3.ProceduralEnvironment
 			}
 
 			currentDoorwaySimulation.RunToCompletion();
-			currentDoorwayLayout = currentDoorwaySimulation.CreateLayout();
+			SetDoorwayState(currentDoorwaySimulation, currentDoorwaySimulation.CreateLayout());
 			previewMode = currentDoorwaySimulation.IsComplete
 				? ProceduralPreviewMode.CompletedDoorways
 				: ProceduralPreviewMode.DoorwayPlacement;
@@ -456,7 +457,7 @@ namespace Game3.ProceduralEnvironment
 			}
 
 			currentDoorwaySimulation.RunToCompletion();
-			currentDoorwayLayout = currentDoorwaySimulation.CreateLayout();
+			SetDoorwayState(currentDoorwaySimulation, currentDoorwaySimulation.CreateLayout());
 			previewMode = currentDoorwaySimulation.IsComplete
 				? ProceduralPreviewMode.CompletedDoorways
 				: ProceduralPreviewMode.DoorwayPlacement;
@@ -466,6 +467,13 @@ namespace Game3.ProceduralEnvironment
 		[ContextMenu("Generate Complete Environment")]
 		public void GenerateCompleteEnvironment()
 		{
+			DoorwayLayout ignored;
+			TryGenerateCompleteEnvironment(out ignored);
+		}
+
+		public bool TryGenerateCompleteEnvironment(out DoorwayLayout generatedLayout)
+		{
+			generatedLayout = null;
 			StopTimedGrowth();
 			try
 			{
@@ -486,16 +494,18 @@ namespace Game3.ProceduralEnvironment
 				currentRoomPlanningLayout = roomLayout.RoomPlanningLayout;
 				currentRoomGrowthSimulation = roomSimulation;
 				currentRoomSubdivisionLayout = roomLayout;
-				currentDoorwaySimulation = doorwaySimulation;
-				currentDoorwayLayout = doorwayLayout;
+				SetDoorwayState(doorwaySimulation, doorwayLayout);
 				previewMode = doorwaySimulation.IsComplete
 					? ProceduralPreviewMode.CompletedDoorways
 					: ProceduralPreviewMode.DoorwayPlacement;
 				LogDoorwayLayout(doorwayLayout, "Complete environment generated");
+				generatedLayout = doorwayLayout;
+				return true;
 			}
 			catch (Exception exception)
 			{
 				Debug.LogError($"Unable to generate the complete doorway environment: {exception.Message}", this);
+				return false;
 			}
 		}
 
@@ -868,8 +878,7 @@ namespace Game3.ProceduralEnvironment
 				}
 
 				currentGrid = sourceLayout.Grid;
-				currentDoorwaySimulation = replacement;
-				currentDoorwayLayout = replacementLayout;
+				SetDoorwayState(replacement, replacementLayout);
 				LogDoorwayAnalysis(replacement.Analysis);
 				return true;
 			}
@@ -882,8 +891,15 @@ namespace Game3.ProceduralEnvironment
 
 		private void ClearDoorwayState()
 		{
-			currentDoorwaySimulation = null;
-			currentDoorwayLayout = null;
+			SetDoorwayState(null, null);
+		}
+
+		private void SetDoorwayState(DoorwayPlacementSimulation simulation, DoorwayLayout layout)
+		{
+			bool layoutChanged = !ReferenceEquals(currentDoorwayLayout, layout);
+			currentDoorwaySimulation = simulation;
+			currentDoorwayLayout = layout;
+			if (layoutChanged) CurrentDoorwayLayoutChanged?.Invoke(layout);
 		}
 
 		private void ClearRoomGrowthState(bool restorePlanningGrid)
