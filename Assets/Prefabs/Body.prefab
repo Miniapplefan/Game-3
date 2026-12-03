@@ -1360,8 +1360,8 @@ MonoBehaviour:
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: c7781f1b413fd408ab99805a9c913b06, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: 
+  m_Name:
+  m_EditorClassIdentifier:
   forwardKey: 119
   backwardKey: 115
   leftKey: 97
@@ -1395,8 +1395,8 @@ MonoBehaviour:
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: c5b2e2ef013d44bc295e003587b56b9d, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: 
+  m_Name:
+  m_EditorClassIdentifier:
   so_initialBodyStats: {fileID: 11400000, guid: c1c9bde30f59a4dd38026e3853d9d9b4, type: 2}
   bodyState: {fileID: 0}
   isAI: 0
@@ -6849,6 +6849,7 @@ GameObject:
   - component: {fileID: 5897900684876579461}
   - component: {fileID: 5897900684876579460}
   - component: {fileID: 5897900684876579458}
+  - component: {fileID: 781450000000000101}
   m_Layer: 7
   m_Name: body
   m_TagString: Untagged
@@ -6940,6 +6941,9 @@ MonoBehaviour:
   proceduralanimationLayerMask:
     serializedVersion: 2
     m_Bits: 8
+  npcSurfaceProbeInterval: 0.04
+  footstepGroundedHeight: 0.2
+  footstepAirborneHeight: 0.25
   leftFootTarget: {fileID: 5897900685447306377}
   rightFootTarget: {fileID: 5897900684885299035}
   leftFootTargetRig: {fileID: 5897900685617217818}
@@ -6965,6 +6969,18 @@ MonoBehaviour:
   maxSettleHorizontalDistance: 0.75
   maxSettleVerticalDistance: 0.25
   resumeBlendDuration: 0.12
+--- !u!114 &781450000000000101
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5897900684876579480}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: a4f6d8e2c19b4a65b7d03f921e8c4a10, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
 --- !u!114 &5897900684876579458
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -11618,6 +11634,7 @@ GameObject:
   - component: {fileID: 5897900685611893405}
   - component: {fileID: 5897900685611893403}
   - component: {fileID: 5897900685611893402}
+  - component: {fileID: 781450000000000102}
   m_Layer: 7
   m_Name: body_correctedrig
   m_TagString: Untagged
@@ -11687,6 +11704,9 @@ MonoBehaviour:
   proceduralanimationLayerMask:
     serializedVersion: 2
     m_Bits: 8
+  npcSurfaceProbeInterval: 0.04
+  footstepGroundedHeight: 0.2
+  footstepAirborneHeight: 0.25
   leftFootTarget: {fileID: 5897900685869493695}
   rightFootTarget: {fileID: 5897900685599395361}
   leftFootTargetRig: {fileID: 5897900684894105997}
@@ -11712,6 +11732,18 @@ MonoBehaviour:
   maxSettleHorizontalDistance: 0.75
   maxSettleVerticalDistance: 0.25
   resumeBlendDuration: 0.12
+--- !u!114 &781450000000000102
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5897900685611893409}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: a4f6d8e2c19b4a65b7d03f921e8c4a10, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
 --- !u!114 &5897900685611893403
 MonoBehaviour:
   m_ObjectHideFlags: 0

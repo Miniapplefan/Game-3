@@ -77,17 +77,34 @@ public class AgentMoveBehavior : MonoBehaviour, IEnemyPoolResettable
 			return;
 		}
 
+		Vector3 targetPosition = target.Position;
+		bool canMove = NavMeshAgent.enabled && NavMeshAgent.isOnNavMesh;
+		float destinationTolerance = Mathf.Max(0.01f, MinMoveDistance);
+		bool canKeepExistingPath = canMove
+			&& (NavMeshAgent.pathPending || NavMeshAgent.hasPath)
+			&& (NavMeshAgent.destination - targetPosition).sqrMagnitude <= destinationTolerance * destinationTolerance;
+
 		CurrentTarget = target;
-		LastPosition = CurrentTarget.Position;
+		NavMeshAgent.updatePosition = true;
+
+		if (!canMove)
+		{
+			LastPosition = targetPosition;
+			ArrivalStallTimer = 0f;
+			LastRemainingDistance = float.PositiveInfinity;
+			return;
+		}
+
+		NavMeshAgent.isStopped = false;
+		if (canKeepExistingPath)
+		{
+			return;
+		}
+
+		LastPosition = targetPosition;
 		ArrivalStallTimer = 0f;
 		LastRemainingDistance = float.PositiveInfinity;
-		if (NavMeshAgent.enabled && NavMeshAgent.isOnNavMesh)
-		{
-			NavMeshAgent.isStopped = false;
-			NavMeshAgent.ResetPath();
-			NavMeshAgent.SetDestination(target.Position);
-		}
-		NavMeshAgent.updatePosition = true;
+		NavMeshAgent.SetDestination(targetPosition);
 		//AIController.SetAimTarget(target.Position + EyeLevel);
 	}
 

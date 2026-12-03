@@ -14,7 +14,9 @@ public enum GameAudioCueId
 	PlayerEmptyGunClick,
 	BulletTimeStarted,
 	BulletTimeEnding,
-	PlayerGraze
+	PlayerGraze,
+	PlayerFootstep,
+	EnemyFootstep
 }
 
 [Serializable]

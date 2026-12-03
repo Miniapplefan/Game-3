@@ -1,5 +1,6 @@
 ﻿using System.Collections;
 using System.Collections.Generic;
+using System;
 using UnityEngine;
 
 public class ProceduralAnimation : MonoBehaviour, IEnemyPoolResettable
@@ -9,12 +10,20 @@ public class ProceduralAnimation : MonoBehaviour, IEnemyPoolResettable
     [Header("Surface Probes")]
     [SerializeField, Min(0.02f)] private float npcSurfaceProbeInterval = 0.04f;
 
+    [Header("Footstep Contact")]
+    [SerializeField] private float footstepGroundedHeight = 0.2f;
+    [SerializeField] private float footstepAirborneHeight = 0.25f;
+
+    public event Action<Vector3> FootPlanted;
+
     private BodyController ownerBodyController;
     private Vector3 cachedLeftSurfacePosition;
     private Vector3 cachedLeftSurfaceNormal;
     private Vector3 cachedRightSurfacePosition;
     private Vector3 cachedRightSurfaceNormal;
     private float nextSurfaceProbeTime;
+    private bool leftFootstepArmed;
+    private bool rightFootstepArmed;
 
     /* Some useful functions we may need */
 
@@ -138,6 +147,8 @@ public class ProceduralAnimation : MonoBehaviour, IEnemyPoolResettable
         stopConfirmationTimer = 0f;
         leftFootState = FootState.Grounded;
         rightFootState = FootState.Grounded;
+        leftFootstepArmed = false;
+        rightFootstepArmed = false;
         lastFootCase = string.Empty;
         lastSign = 1;
 
@@ -322,6 +333,9 @@ public class ProceduralAnimation : MonoBehaviour, IEnemyPoolResettable
         leftFootState = leftFootTargetRig.localPosition.y < 0.2f ? FootState.Grounded : FootState.InAir;
         rightFootState = rightFootTargetRig.localPosition.y < 0.2f ? FootState.Grounded : FootState.InAir;
 
+        UpdateFootstepContact(leftFootTargetRig, ref leftFootstepArmed, planarSpeed);
+        UpdateFootstepContact(rightFootTargetRig, ref rightFootstepArmed, planarSpeed);
+
         lastLeftFootPos = leftFootTargetRig.position;
         lastRightFootPos = rightFootTargetRig.position;
         float feetDistance = Mathf.Clamp01(Mathf.Abs(leftFootTargetRig.localPosition.z - rightFootTargetRig.localPosition.z) / (stepLength / 4f));
@@ -343,6 +357,57 @@ public class ProceduralAnimation : MonoBehaviour, IEnemyPoolResettable
         }
 
         lastBodyPos = transform.position;
+    }
+
+    private void UpdateFootstepContact(Transform footTargetRig, ref bool footstepArmed, float planarSpeed)
+    {
+        if (footTargetRig == null)
+        {
+            footstepArmed = false;
+            return;
+        }
+
+        float localHeight = footTargetRig.localPosition.y;
+        float groundedHeight = footstepGroundedHeight;
+        float airborneHeight = Mathf.Max(groundedHeight + 0.01f, footstepAirborneHeight);
+
+        if (!footstepArmed)
+        {
+            if (localHeight >= airborneHeight)
+            {
+                footstepArmed = true;
+            }
+            return;
+        }
+
+        if (localHeight > groundedHeight)
+        {
+            return;
+        }
+
+        footstepArmed = false;
+        if (ShouldEmitFootstep(planarSpeed))
+        {
+            FootPlanted?.Invoke(footTargetRig.position);
+        }
+    }
+
+    private bool ShouldEmitFootstep(float planarSpeed)
+    {
+        bool locomotionCanProduceFootsteps = locomotionState == LocomotionState.Moving
+            || locomotionState == LocomotionState.ConfirmingStop
+            || locomotionState == LocomotionState.Resuming;
+
+        return locomotionCanProduceFootsteps
+            && planarSpeed > stopSpeedThreshold
+            && ownerBodyController != null
+            && ownerBodyController.IsIntentionalLocomotionActive;
+    }
+
+    private void OnValidate()
+    {
+        npcSurfaceProbeInterval = Mathf.Max(0.02f, npcSurfaceProbeInterval);
+        footstepAirborneHeight = Mathf.Max(footstepGroundedHeight + 0.01f, footstepAirborneHeight);
     }
 
     private void UpdateLocomotionState(float planarSpeed)

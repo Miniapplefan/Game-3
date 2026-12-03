@@ -11,11 +11,13 @@ public sealed class GameAudioCatalog : ScriptableObject
 	[SerializeField] private AudioCueDefinition playerReloadStarted = new AudioCueDefinition();
 	[SerializeField] private AudioCueDefinition playerReloadFinished = new AudioCueDefinition();
 	[SerializeField] private AudioCueDefinition playerGraze = new AudioCueDefinition();
+	[SerializeField] private AudioCueDefinition playerFootstep = new AudioCueDefinition();
 	[SerializeField] private AudioCueDefinition bulletTimeStarted = new AudioCueDefinition();
 	[SerializeField] private AudioCueDefinition bulletTimeEnding = new AudioCueDefinition();
 	[SerializeField] private AudioCueDefinition enemyGunshot = new AudioCueDefinition();
 	[SerializeField] private AudioCueDefinition enemyHitByPlayer = new AudioCueDefinition();
 	[SerializeField] private AudioCueDefinition enemyLethalBulletWarning = new AudioCueDefinition();
+	[SerializeField] private AudioCueDefinition enemyFootstep = new AudioCueDefinition();
 
 	public AudioMixerSnapshot DefaultSnapshot => defaultSnapshot;
 	public AudioMixerSnapshot BulletTimeSnapshot => bulletTimeSnapshot;
@@ -39,6 +41,9 @@ public sealed class GameAudioCatalog : ScriptableObject
 			case GameAudioCueId.PlayerGraze:
 				cue = playerGraze;
 				return cue != null;
+			case GameAudioCueId.PlayerFootstep:
+				cue = playerFootstep;
+				return cue != null;
 			case GameAudioCueId.BulletTimeStarted:
 				cue = bulletTimeStarted;
 				return cue != null;
@@ -54,6 +59,9 @@ public sealed class GameAudioCatalog : ScriptableObject
 			case GameAudioCueId.EnemyLethalBulletWarning:
 				cue = enemyLethalBulletWarning;
 				return cue != null;
+			case GameAudioCueId.EnemyFootstep:
+				cue = enemyFootstep;
+				return cue != null;
 			default:
 				cue = null;
 				return false;
@@ -67,10 +75,12 @@ public sealed class GameAudioCatalog : ScriptableObject
 		playerReloadStarted?.Validate();
 		playerReloadFinished?.Validate();
 		playerGraze?.Validate();
+		playerFootstep?.Validate();
 		bulletTimeStarted?.Validate();
 		bulletTimeEnding?.Validate();
 		enemyGunshot?.Validate();
 		enemyHitByPlayer?.Validate();
 		enemyLethalBulletWarning?.Validate();
+		enemyFootstep?.Validate();
 	}
 }

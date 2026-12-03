@@ -8,6 +8,10 @@ using UnityEngine.AI;
 public class EndlessWaveManager : MonoBehaviour
 {
 	private const float MinimumSpawnInterval = 0.01f;
+	private const float GroupPositionRevalidationRadius = 0.1f;
+	private const float GroupAreaDistanceScoreWeight = 0.35f;
+	private const float GroupAreaAngularScoreWeight = 0.35f;
+	private const float GroupAreaScoreJitter = 0.05f;
 
 	[System.Serializable]
 	private sealed class EnemySpawnEntry
@@ -17,6 +21,19 @@ public class EndlessWaveManager : MonoBehaviour
 
 		[Min(0f), Tooltip("Relative chance for this enemy type to be selected. For example, weights of 3 and 1 produce probabilities of 75% and 25%.")]
 		public float SpawnWeight = 1f;
+	}
+
+	[System.Serializable]
+	private sealed class SpawnArea
+	{
+		[Tooltip("Transform used as the center and spawn rotation for this area.")]
+		public Transform Center;
+
+		[Min(0.1f), Tooltip("Horizontal radius in which potential spawn positions are sampled.")]
+		public float Radius = 5f;
+
+		[System.NonSerialized]
+		public List<Vector3> ValidPositions = new List<Vector3>();
 	}
 
 	[Header("Enemy")]
@@ -29,6 +46,31 @@ public class EndlessWaveManager : MonoBehaviour
 
 	[SerializeField, Tooltip("Empty scene objects used as enemy spawn positions and rotations.")]
 	private List<Transform> spawnPoints = new List<Transform>();
+
+	[Header("Group Mode")]
+	[SerializeField, Tooltip("Spawn from sampled circular areas instead of individual child spawn points.")]
+	private bool useGroupMode;
+
+	[SerializeField, Tooltip("Circular areas from which Group Mode samples potential spawn positions.")]
+	private List<SpawnArea> spawnAreas = new List<SpawnArea>();
+
+	[SerializeField, Min(1), Tooltip("Valid potential spawn positions sampled in each area when the manager awakens.")]
+	private int positionsPerSpawnArea = 4;
+
+	[SerializeField, Min(0f), Tooltip("Minimum distance a sampled position must have from a NavMesh edge or carved obstacle.")]
+	private float minimumNavMeshEdgeClearance = 1f;
+
+	[SerializeField, Range(0.6f, 0.7f), Tooltip("Areas closer than this fraction of the farthest usable area's distance are ignored unless more candidates are needed.")]
+	private float minimumGroupAreaDistanceRatio = 0.65f;
+
+	[SerializeField, Min(1), Tooltip("Random candidate attempts made for each requested position in a spawn area.")]
+	private int samplingAttemptsPerPosition = 25;
+
+	[SerializeField, Min(MinimumSpawnInterval), Tooltip("Scaled-time delay between enemies in a Group Mode spawn sequence.")]
+	private float sequentialSpawnDelay = 0.1f;
+
+	[SerializeField, Tooltip("Player used to rank spawn areas by distance. When empty, the scene PlayerController is used.")]
+	private Transform groupModePlayer;
 
 	[Header("Difficulty Profiles")]
 	[SerializeField] private EndlessWaveDifficultyProfile easyDifficultyProfile;
@@ -91,9 +133,13 @@ public class EndlessWaveManager : MonoBehaviour
 	private readonly List<TrackedEnemy> trackedEnemies = new List<TrackedEnemy>();
 	private readonly List<Transform> validSpawnPoints = new List<Transform>();
 	private readonly List<Transform> waveCandidates = new List<Transform>();
+	private readonly List<SpawnArea> usableSpawnAreas = new List<SpawnArea>();
+	private readonly List<SpawnArea> selectedSpawnAreas = new List<SpawnArea>();
+	private readonly List<GroupSpawnRequest> groupSpawnRequests = new List<GroupSpawnRequest>();
 	private readonly Dictionary<GameObject, Queue<PooledEnemy>> availableEnemiesByPrefab = new Dictionary<GameObject, Queue<PooledEnemy>>();
 	private readonly List<PooledEnemy> pooledEnemies = new List<PooledEnemy>();
 	private readonly HashSet<Transform> warnedOffMeshSpawnPoints = new HashSet<Transform>();
+	private readonly HashSet<SpawnArea> warnedInvalidSpawnAreas = new HashSet<SpawnArea>();
 	private Coroutine spawnCoroutine;
 	private Coroutine clearResultsCoroutine;
 	private Transform poolRoot;
@@ -103,6 +149,7 @@ public class EndlessWaveManager : MonoBehaviour
 	private float runStartTime;
 	private float completedRunTime;
 	private RoomDifficulty activeDifficulty = RoomDifficulty.Easy;
+	private float maximumEnemyAgentRadius;
 
 	public int ActiveEnemyCount { get; private set; }
 	public int TrackedCorpseCount { get; private set; }
@@ -159,6 +206,19 @@ public class EndlessWaveManager : MonoBehaviour
 		public bool IsAvailable;
 	}
 
+	private struct GroupSpawnRequest
+	{
+		public SpawnArea Area;
+		public Vector3 PreferredPosition;
+	}
+
+	private struct GroupAreaCandidate
+	{
+		public SpawnArea Area;
+		public Vector2 Direction;
+		public float Distance;
+	}
+
 	private struct TransformState
 	{
 		public Transform Transform;
@@ -194,6 +254,12 @@ public class EndlessWaveManager : MonoBehaviour
 		ApplySelectedDifficulty();
 		ResetRunResults();
 		RebuildSpawnPointsFromChildren();
+		CacheMaximumEnemyAgentRadius();
+		if (useGroupMode)
+		{
+			ResolveGroupModePlayer();
+			SampleSpawnAreas();
+		}
 		EnsurePoolRoot();
 		PrewarmPool();
 	}
@@ -271,13 +337,184 @@ public class EndlessWaveManager : MonoBehaviour
 		for (int i = 0; i < transform.childCount; i++)
 		{
 			Transform child = transform.GetChild(i);
-			if (child == poolRoot || child.name == "Enemy Pool")
+			if (child == poolRoot || child.name == "Enemy Pool" || IsSpawnAreaCenter(child))
 			{
 				continue;
 			}
 
 			spawnPoints.Add(child);
 		}
+	}
+
+	private bool IsSpawnAreaCenter(Transform candidate)
+	{
+		if (candidate == null || spawnAreas == null)
+		{
+			return false;
+		}
+
+		for (int i = 0; i < spawnAreas.Count; i++)
+		{
+			SpawnArea area = spawnAreas[i];
+			if (area != null && area.Center == candidate)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private void CacheMaximumEnemyAgentRadius()
+	{
+		maximumEnemyAgentRadius = 0f;
+		if (enemyTypes == null)
+		{
+			return;
+		}
+
+		HashSet<GameObject> inspectedPrefabs = new HashSet<GameObject>();
+		for (int i = 0; i < enemyTypes.Count; i++)
+		{
+			EnemySpawnEntry enemyType = enemyTypes[i];
+			if (!IsEnemyTypeEnabled(enemyType) || !inspectedPrefabs.Add(enemyType.Prefab))
+			{
+				continue;
+			}
+
+			NavMeshAgent agent = enemyType.Prefab.GetComponentInChildren<NavMeshAgent>(true);
+			if (agent != null)
+			{
+				maximumEnemyAgentRadius = Mathf.Max(maximumEnemyAgentRadius, agent.radius);
+			}
+		}
+	}
+
+	private void ResolveGroupModePlayer()
+	{
+		if (groupModePlayer != null)
+		{
+			return;
+		}
+
+		PlayerController playerController = FindObjectOfType<PlayerController>();
+		if (playerController != null)
+		{
+			groupModePlayer = playerController.transform;
+		}
+	}
+
+	private void SampleSpawnAreas()
+	{
+		usableSpawnAreas.Clear();
+		warnedInvalidSpawnAreas.Clear();
+		if (spawnAreas == null)
+		{
+			return;
+		}
+
+		int attemptLimit = positionsPerSpawnArea * samplingAttemptsPerPosition;
+		for (int areaIndex = 0; areaIndex < spawnAreas.Count; areaIndex++)
+		{
+			SpawnArea area = spawnAreas[areaIndex];
+			if (area == null)
+			{
+				continue;
+			}
+
+			if (area.ValidPositions == null)
+			{
+				area.ValidPositions = new List<Vector3>();
+			}
+			else
+			{
+				area.ValidPositions.Clear();
+			}
+
+			if (area.Center == null || area.Radius <= 0f)
+			{
+				continue;
+			}
+
+			for (int attempt = 0; attempt < attemptLimit && area.ValidPositions.Count < positionsPerSpawnArea; attempt++)
+			{
+				Vector2 offset = Random.insideUnitCircle * area.Radius;
+				Vector3 rawPosition = area.Center.position + new Vector3(offset.x, 0f, offset.y);
+				if (TryValidateGroupPosition(area, rawPosition, navMeshSpawnSampleRadius, true, out Vector3 validPosition))
+				{
+					area.ValidPositions.Add(validPosition);
+				}
+			}
+
+			if (area.ValidPositions.Count > 0)
+			{
+				usableSpawnAreas.Add(area);
+			}
+
+			if (area.ValidPositions.Count < positionsPerSpawnArea)
+			{
+				string areaName = area.Center != null ? area.Center.name : $"Element {areaIndex}";
+				Debug.LogWarning(
+					$"{nameof(EndlessWaveManager)} sampled {area.ValidPositions.Count} of {positionsPerSpawnArea} requested positions in spawn area '{areaName}'.",
+					area.Center != null ? (UnityEngine.Object)area.Center : this);
+			}
+		}
+	}
+
+	private bool TryValidateGroupPosition(
+		SpawnArea area,
+		Vector3 position,
+		float sampleRadius,
+		bool enforceSeparation,
+		out Vector3 validPosition)
+	{
+		validPosition = position;
+		if (area == null || area.Center == null || area.Radius <= 0f)
+		{
+			return false;
+		}
+
+		if (!NavMesh.SamplePosition(position, out NavMeshHit hit, sampleRadius, NavMesh.AllAreas))
+		{
+			return false;
+		}
+
+		validPosition = hit.position;
+		Vector3 horizontalOffset = validPosition - area.Center.position;
+		horizontalOffset.y = 0f;
+		if (horizontalOffset.sqrMagnitude > area.Radius * area.Radius)
+		{
+			return false;
+		}
+
+		float requiredClearance = Mathf.Max(minimumNavMeshEdgeClearance, maximumEnemyAgentRadius);
+		if (requiredClearance > 0f)
+		{
+			if (!NavMesh.FindClosestEdge(validPosition, out NavMeshHit edgeHit, NavMesh.AllAreas)
+				|| edgeHit.distance < requiredClearance)
+			{
+				return false;
+			}
+		}
+
+		if (!enforceSeparation || area.ValidPositions == null || maximumEnemyAgentRadius <= 0f)
+		{
+			return true;
+		}
+
+		float minimumSeparation = maximumEnemyAgentRadius * 2f;
+		float minimumSeparationSqr = minimumSeparation * minimumSeparation;
+		for (int i = 0; i < area.ValidPositions.Count; i++)
+		{
+			Vector3 separation = validPosition - area.ValidPositions[i];
+			separation.y = 0f;
+			if (separation.sqrMagnitude < minimumSeparationSqr)
+			{
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	private void OnEnable()
@@ -316,6 +553,9 @@ public class EndlessWaveManager : MonoBehaviour
 		}
 
 		trackedEnemies.Clear();
+		usableSpawnAreas.Clear();
+		selectedSpawnAreas.Clear();
+		groupSpawnRequests.Clear();
 		availableEnemiesByPrefab.Clear();
 		pooledEnemies.Clear();
 		ActiveEnemyCount = 0;
@@ -332,12 +572,31 @@ public class EndlessWaveManager : MonoBehaviour
 		prewarmPoolSize = Mathf.Max(0, prewarmPoolSize);
 		navMeshSpawnSampleRadius = Mathf.Max(0.1f, navMeshSpawnSampleRadius);
 		clearResultsDelay = Mathf.Max(0f, clearResultsDelay);
+		positionsPerSpawnArea = Mathf.Max(1, positionsPerSpawnArea);
+		minimumNavMeshEdgeClearance = Mathf.Max(0f, minimumNavMeshEdgeClearance);
+		minimumGroupAreaDistanceRatio = Mathf.Clamp(minimumGroupAreaDistanceRatio, 0.6f, 0.7f);
+		samplingAttemptsPerPosition = Mathf.Max(1, samplingAttemptsPerPosition);
+		sequentialSpawnDelay = Mathf.Max(MinimumSpawnInterval, sequentialSpawnDelay);
+
+		if (spawnAreas == null)
+		{
+			spawnAreas = new List<SpawnArea>();
+		}
+
+		for (int i = 0; i < spawnAreas.Count; i++)
+		{
+			SpawnArea area = spawnAreas[i];
+			if (area != null)
+			{
+				area.Radius = Mathf.Max(0.1f, area.Radius);
+			}
+		}
 
 		NormalizeIntervalRange(ref minWaveInterval, ref maxWaveInterval);
 		NormalizeIntervalRange(ref minTrickleInterval, ref maxTrickleInterval);
 
 		int assignedSpawnPointCount = CountAssignedSpawnPoints();
-		if (assignedSpawnPointCount > 0)
+		if (!useGroupMode && assignedSpawnPointCount > 0)
 		{
 			waveSize = Mathf.Min(waveSize, assignedSpawnPointCount);
 		}
@@ -360,6 +619,15 @@ public class EndlessWaveManager : MonoBehaviour
 		{
 			hasStartedRun = true;
 			runStartTime = Time.unscaledTime;
+		}
+
+		if (useGroupMode)
+		{
+			if (!HasReachedWaveLimit)
+			{
+				spawnCoroutine = StartCoroutine(GroupSpawnLoop());
+			}
+			return;
 		}
 
 		if (!hasSpawnedOpeningWave && !HasReachedWaveLimit)
@@ -447,6 +715,112 @@ public class EndlessWaveManager : MonoBehaviour
 		}
 	}
 
+	private IEnumerator GroupSpawnLoop()
+	{
+		if (!hasSpawnedOpeningWave && !HasReachedWaveLimit)
+		{
+			yield return SpawnGroupSequence(Mathf.Clamp(waveSize, 1, maxActiveEnemies));
+			hasSpawnedOpeningWave = true;
+			WavesSpawned++;
+		}
+
+		while (true)
+		{
+			if (HasReachedWaveLimit)
+			{
+				spawnCoroutine = null;
+				yield break;
+			}
+
+			if (ActiveEnemyCount >= maxActiveEnemies)
+			{
+				yield return null;
+				continue;
+			}
+
+			if (!RefreshUsableSpawnAreas())
+			{
+				Debug.LogError($"{nameof(EndlessWaveManager)} stopped because Group Mode has no usable spawn areas.", this);
+				spawnCoroutine = null;
+				yield break;
+			}
+
+			int capacity = maxActiveEnemies - ActiveEnemyCount;
+			int effectiveWaveSize = Mathf.Clamp(waveSize, 1, maxActiveEnemies);
+			bool canSpawnWave = capacity >= effectiveWaveSize;
+			float delay = canSpawnWave
+				? Random.Range(minWaveInterval, maxWaveInterval)
+				: Random.Range(minTrickleInterval, maxTrickleInterval);
+
+			yield return new WaitForSeconds(delay);
+
+			if (!RefreshUsableSpawnAreas())
+			{
+				Debug.LogError($"{nameof(EndlessWaveManager)} stopped because Group Mode has no usable spawn areas.", this);
+				spawnCoroutine = null;
+				yield break;
+			}
+
+			capacity = maxActiveEnemies - ActiveEnemyCount;
+			if (capacity <= 0)
+			{
+				continue;
+			}
+
+			effectiveWaveSize = Mathf.Clamp(waveSize, 1, maxActiveEnemies);
+			if (capacity >= effectiveWaveSize)
+			{
+				yield return SpawnGroupSequence(effectiveWaveSize);
+				WavesSpawned++;
+			}
+			else
+			{
+				yield return SpawnGroupSequence(1);
+			}
+		}
+	}
+
+	private IEnumerator SpawnGroupSequence(int count)
+	{
+		if (!BuildGroupSpawnRequests(count))
+		{
+			yield break;
+		}
+
+		bool delayBeforeNextAttempt = false;
+		for (int i = 0; i < groupSpawnRequests.Count; i++)
+		{
+			if (ActiveEnemyCount >= maxActiveEnemies)
+			{
+				yield break;
+			}
+
+			if (delayBeforeNextAttempt && sequentialSpawnDelay > 0f)
+			{
+				yield return new WaitForSeconds(sequentialSpawnDelay);
+				delayBeforeNextAttempt = false;
+				if (ActiveEnemyCount >= maxActiveEnemies)
+				{
+					yield break;
+				}
+			}
+
+			GroupSpawnRequest request = groupSpawnRequests[i];
+			if (!TryResolveGroupSpawnPosition(request, out Vector3 spawnPosition))
+			{
+				WarnInvalidSpawnArea(request.Area);
+				continue;
+			}
+
+			if (request.Area != null
+				&& request.Area.Center != null
+				&& SpawnEnemy(spawnPosition, request.Area.Center.rotation, request.Area.Center))
+			{
+				delayBeforeNextAttempt = true;
+			}
+		}
+	}
+
 	private void SpawnWaveAndRecord(int count)
 	{
 		SpawnWave(count);
@@ -486,9 +860,289 @@ public class EndlessWaveManager : MonoBehaviour
 		SpawnEnemy(spawnPoint);
 	}
 
+	private bool RefreshUsableSpawnAreas()
+	{
+		usableSpawnAreas.Clear();
+		if (spawnAreas == null)
+		{
+			return false;
+		}
+
+		for (int i = 0; i < spawnAreas.Count; i++)
+		{
+			SpawnArea area = spawnAreas[i];
+			if (area != null
+				&& area.Center != null
+				&& area.ValidPositions != null
+				&& area.ValidPositions.Count > 0)
+			{
+				usableSpawnAreas.Add(area);
+			}
+		}
+
+		return usableSpawnAreas.Count > 0;
+	}
+
+	private bool BuildGroupSpawnRequests(int count)
+	{
+		groupSpawnRequests.Clear();
+		selectedSpawnAreas.Clear();
+		if (count <= 0 || !RefreshUsableSpawnAreas())
+		{
+			return false;
+		}
+
+		ResolveGroupModePlayer();
+		if (groupModePlayer == null)
+		{
+			Debug.LogError($"{nameof(EndlessWaveManager)} cannot build a Group Mode spawn because no player was found.", this);
+			return false;
+		}
+
+		Vector3 playerPosition = groupModePlayer.position;
+		SelectSurroundingSpawnAreas(playerPosition);
+		if (selectedSpawnAreas.Count == 0)
+		{
+			return false;
+		}
+
+		int[] assignments = new int[selectedSpawnAreas.Count];
+		int remaining = count;
+		if (count >= selectedSpawnAreas.Count)
+		{
+			for (int i = 0; i < assignments.Length; i++)
+			{
+				assignments[i] = 1;
+				remaining--;
+			}
+		}
+		else
+		{
+			List<int> areaIndices = new List<int>(selectedSpawnAreas.Count);
+			for (int i = 0; i < selectedSpawnAreas.Count; i++)
+			{
+				areaIndices.Add(i);
+			}
+
+			Shuffle(areaIndices);
+			for (int i = 0; i < remaining; i++)
+			{
+				assignments[areaIndices[i]] = 1;
+			}
+			remaining = 0;
+		}
+
+		while (remaining > 0)
+		{
+			assignments[Random.Range(0, assignments.Length)]++;
+			remaining--;
+		}
+
+		for (int areaIndex = 0; areaIndex < selectedSpawnAreas.Count; areaIndex++)
+		{
+			SpawnArea area = selectedSpawnAreas[areaIndex];
+			int assignmentCount = assignments[areaIndex];
+			if (assignmentCount <= 0 || area.ValidPositions.Count == 0)
+			{
+				continue;
+			}
+
+			List<Vector3> positionCycle = new List<Vector3>(area.ValidPositions);
+			for (int spawnIndex = 0; spawnIndex < assignmentCount; spawnIndex++)
+			{
+				if (spawnIndex % positionCycle.Count == 0)
+				{
+					Shuffle(positionCycle);
+				}
+
+				groupSpawnRequests.Add(new GroupSpawnRequest
+				{
+					Area = area,
+					PreferredPosition = positionCycle[spawnIndex % positionCycle.Count]
+				});
+			}
+		}
+
+		Shuffle(groupSpawnRequests);
+		return groupSpawnRequests.Count > 0;
+	}
+
+	private void SelectSurroundingSpawnAreas(Vector3 playerPosition)
+	{
+		selectedSpawnAreas.Clear();
+		int targetCount = (usableSpawnAreas.Count + 1) / 2;
+		if (targetCount <= 0)
+		{
+			return;
+		}
+
+		List<GroupAreaCandidate> allCandidates = new List<GroupAreaCandidate>(usableSpawnAreas.Count);
+		float farthestDistance = 0f;
+		for (int i = 0; i < usableSpawnAreas.Count; i++)
+		{
+			SpawnArea area = usableSpawnAreas[i];
+			Vector3 offset = area.Center.position - playerPosition;
+			Vector2 direction = new Vector2(offset.x, offset.z);
+			float distance = direction.magnitude;
+			farthestDistance = Mathf.Max(farthestDistance, distance);
+			allCandidates.Add(new GroupAreaCandidate
+			{
+				Area = area,
+				Direction = direction,
+				Distance = distance
+			});
+		}
+
+		float minimumPreferredDistance = farthestDistance * minimumGroupAreaDistanceRatio;
+		List<GroupAreaCandidate> candidatePool = new List<GroupAreaCandidate>(allCandidates.Count);
+		for (int i = 0; i < allCandidates.Count; i++)
+		{
+			if (allCandidates[i].Distance >= minimumPreferredDistance)
+			{
+				candidatePool.Add(allCandidates[i]);
+			}
+		}
+
+		if (candidatePool.Count < targetCount)
+		{
+			allCandidates.Sort((left, right) => right.Distance.CompareTo(left.Distance));
+			for (int i = 0; i < allCandidates.Count && candidatePool.Count < targetCount; i++)
+			{
+				GroupAreaCandidate candidate = allCandidates[i];
+				if (candidate.Distance < minimumPreferredDistance)
+				{
+					candidatePool.Add(candidate);
+				}
+			}
+		}
+
+		List<GroupAreaCandidate> selectedCandidates = new List<GroupAreaCandidate>(targetCount);
+		int farthestIndex = 0;
+		for (int i = 1; i < candidatePool.Count; i++)
+		{
+			if (candidatePool[i].Distance > candidatePool[farthestIndex].Distance)
+			{
+				farthestIndex = i;
+			}
+		}
+
+		selectedCandidates.Add(candidatePool[farthestIndex]);
+		candidatePool.RemoveAt(farthestIndex);
+
+		while (selectedCandidates.Count < targetCount && candidatePool.Count > 0)
+		{
+			int bestIndex = 0;
+			float bestScore = float.NegativeInfinity;
+			for (int candidateIndex = 0; candidateIndex < candidatePool.Count; candidateIndex++)
+			{
+				GroupAreaCandidate candidate = candidatePool[candidateIndex];
+				float normalizedDistance = farthestDistance > Mathf.Epsilon
+					? candidate.Distance / farthestDistance
+					: 0f;
+				float minimumAngularSeparation = 180f;
+				for (int selectedIndex = 0; selectedIndex < selectedCandidates.Count; selectedIndex++)
+				{
+					float separation = Vector2.Angle(candidate.Direction, selectedCandidates[selectedIndex].Direction);
+					minimumAngularSeparation = Mathf.Min(minimumAngularSeparation, separation);
+				}
+
+				float normalizedAngularSeparation = minimumAngularSeparation / 180f;
+				float score = normalizedDistance * GroupAreaDistanceScoreWeight
+					+ normalizedAngularSeparation * GroupAreaAngularScoreWeight
+					+ Random.Range(0f, GroupAreaScoreJitter);
+				if (score > bestScore)
+				{
+					bestScore = score;
+					bestIndex = candidateIndex;
+				}
+			}
+
+			selectedCandidates.Add(candidatePool[bestIndex]);
+			candidatePool.RemoveAt(bestIndex);
+		}
+
+		for (int i = 0; i < selectedCandidates.Count; i++)
+		{
+			selectedSpawnAreas.Add(selectedCandidates[i].Area);
+		}
+	}
+
+	private bool TryResolveGroupSpawnPosition(GroupSpawnRequest request, out Vector3 spawnPosition)
+	{
+		spawnPosition = request.PreferredPosition;
+		SpawnArea area = request.Area;
+		if (area == null || area.Center == null || area.ValidPositions == null || area.ValidPositions.Count == 0)
+		{
+			return false;
+		}
+
+		if (TryValidateGroupPosition(
+			area,
+			request.PreferredPosition,
+			GroupPositionRevalidationRadius,
+			false,
+			out spawnPosition))
+		{
+			warnedInvalidSpawnAreas.Remove(area);
+			return true;
+		}
+
+		int startIndex = Random.Range(0, area.ValidPositions.Count);
+		for (int offset = 0; offset < area.ValidPositions.Count; offset++)
+		{
+			int index = (startIndex + offset) % area.ValidPositions.Count;
+			if (TryValidateGroupPosition(
+				area,
+				area.ValidPositions[index],
+				GroupPositionRevalidationRadius,
+				false,
+				out spawnPosition))
+			{
+				warnedInvalidSpawnAreas.Remove(area);
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private void WarnInvalidSpawnArea(SpawnArea area)
+	{
+		if (area == null || !warnedInvalidSpawnAreas.Add(area))
+		{
+			return;
+		}
+
+		string areaName = area.Center != null ? area.Center.name : "Missing Center";
+		Debug.LogWarning(
+			$"{nameof(EndlessWaveManager)} skipped Group Mode spawns in area '{areaName}' because none of its cached positions remain valid.",
+			area.Center != null ? (UnityEngine.Object)area.Center : this);
+	}
+
+	private static void Shuffle<T>(IList<T> values)
+	{
+		for (int i = values.Count - 1; i > 0; i--)
+		{
+			int swapIndex = Random.Range(0, i + 1);
+			T value = values[i];
+			values[i] = values[swapIndex];
+			values[swapIndex] = value;
+		}
+	}
+
 	private bool SpawnEnemy(Transform spawnPoint)
 	{
-		if (spawnPoint == null || ActiveEnemyCount >= maxActiveEnemies)
+		if (spawnPoint == null)
+		{
+			return false;
+		}
+
+		return SpawnEnemy(spawnPoint.position, spawnPoint.rotation, spawnPoint);
+	}
+
+	private bool SpawnEnemy(Vector3 spawnPosition, Quaternion spawnRotation, Transform warningContext)
+	{
+		if (ActiveEnemyCount >= maxActiveEnemies)
 		{
 			return false;
 		}
@@ -505,7 +1159,7 @@ public class EndlessWaveManager : MonoBehaviour
 			return false;
 		}
 
-		PrepareEnemyForSpawn(enemy, spawnPoint);
+		PrepareEnemyForSpawn(enemy, spawnPosition, spawnRotation, warningContext);
 
 		trackedEnemies.Add(new TrackedEnemy
 		{
@@ -739,7 +1393,11 @@ public class EndlessWaveManager : MonoBehaviour
 		return enemy;
 	}
 
-	private void PrepareEnemyForSpawn(PooledEnemy enemy, Transform spawnPoint)
+	private void PrepareEnemyForSpawn(
+		PooledEnemy enemy,
+		Vector3 requestedPosition,
+		Quaternion requestedRotation,
+		Transform warningContext)
 	{
 		enemy.Root.SetActive(false);
 		enemy.Root.transform.SetParent(null, true);
@@ -751,8 +1409,8 @@ public class EndlessWaveManager : MonoBehaviour
 			enemy.Body.PrepareForPoolActivation();
 		}
 
-		Vector3 spawnPosition = ResolveNavMeshSpawnPosition(enemy, spawnPoint);
-		enemy.Root.transform.SetPositionAndRotation(spawnPosition, spawnPoint.rotation);
+		Vector3 spawnPosition = ResolveNavMeshSpawnPosition(enemy, requestedPosition, warningContext);
+		enemy.Root.transform.SetPositionAndRotation(spawnPosition, requestedRotation);
 		enemy.Root.SetActive(true);
 
 		if (isReusedEnemy)
@@ -763,31 +1421,35 @@ public class EndlessWaveManager : MonoBehaviour
 		enemy.HasBeenSpawned = true;
 	}
 
-	private Vector3 ResolveNavMeshSpawnPosition(PooledEnemy enemy, Transform spawnPoint)
+	private Vector3 ResolveNavMeshSpawnPosition(PooledEnemy enemy, Vector3 requestedPosition, Transform warningContext)
 	{
 		if (enemy.NavMeshAgent == null)
 		{
-			return spawnPoint.position;
+			return requestedPosition;
 		}
 
 		if (NavMesh.SamplePosition(
-			spawnPoint.position,
+			requestedPosition,
 			out NavMeshHit hit,
 			navMeshSpawnSampleRadius,
 			enemy.NavMeshAgent.areaMask))
 		{
-			warnedOffMeshSpawnPoints.Remove(spawnPoint);
+			if (warningContext != null)
+			{
+				warnedOffMeshSpawnPoints.Remove(warningContext);
+			}
 			return hit.position;
 		}
 
-		if (warnedOffMeshSpawnPoints.Add(spawnPoint))
+		if (warningContext == null || warnedOffMeshSpawnPoints.Add(warningContext))
 		{
+			string contextName = warningContext != null ? warningContext.name : enemy.Root.name;
 			Debug.LogWarning(
-				$"{nameof(EndlessWaveManager)} could not find a NavMesh position within {navMeshSpawnSampleRadius:0.##} units of spawn point '{spawnPoint.name}'.",
-				spawnPoint);
+				$"{nameof(EndlessWaveManager)} could not find a NavMesh position within {navMeshSpawnSampleRadius:0.##} units of spawn source '{contextName}'.",
+				warningContext != null ? (UnityEngine.Object)warningContext : enemy.Root);
 		}
 
-		return spawnPoint.position;
+		return requestedPosition;
 	}
 
 	private static void ResetEnemyForPoolReuse(PooledEnemy enemy)
@@ -1026,6 +1688,31 @@ public class EndlessWaveManager : MonoBehaviour
 			return false;
 		}
 
+		if (useGroupMode)
+		{
+			ResolveGroupModePlayer();
+			if (groupModePlayer == null)
+			{
+				validationError = $"Group Mode requires a player Transform or an active {nameof(PlayerController)} in the scene.";
+				return false;
+			}
+
+			if (spawnAreas == null || spawnAreas.Count == 0)
+			{
+				validationError = "Group Mode requires at least one spawn area.";
+				return false;
+			}
+
+			if (!RefreshUsableSpawnAreas())
+			{
+				validationError = "Group Mode has no spawn areas with valid sampled NavMesh positions.";
+				return false;
+			}
+
+			validationError = null;
+			return true;
+		}
+
 		RefreshValidSpawnPoints();
 		if (validSpawnPoints.Count == 0)
 		{
@@ -1112,6 +1799,11 @@ public class EndlessWaveManager : MonoBehaviour
 		prewarmPoolSize = Mathf.Max(0, prewarmPoolSize);
 		navMeshSpawnSampleRadius = Mathf.Max(0.1f, navMeshSpawnSampleRadius);
 		clearResultsDelay = Mathf.Max(0f, clearResultsDelay);
+		positionsPerSpawnArea = Mathf.Max(1, positionsPerSpawnArea);
+		minimumNavMeshEdgeClearance = Mathf.Max(0f, minimumNavMeshEdgeClearance);
+		minimumGroupAreaDistanceRatio = Mathf.Clamp(minimumGroupAreaDistanceRatio, 0.6f, 0.7f);
+		samplingAttemptsPerPosition = Mathf.Max(1, samplingAttemptsPerPosition);
+		sequentialSpawnDelay = Mathf.Max(MinimumSpawnInterval, sequentialSpawnDelay);
 		NormalizeIntervalRange(ref minWaveInterval, ref maxWaveInterval);
 		NormalizeIntervalRange(ref minTrickleInterval, ref maxTrickleInterval);
 	}
@@ -1169,5 +1861,46 @@ public class EndlessWaveManager : MonoBehaviour
 		}
 
 		return count;
+	}
+
+	private void OnDrawGizmosSelected()
+	{
+		if (spawnAreas == null)
+		{
+			return;
+		}
+
+		const int segmentCount = 32;
+		for (int areaIndex = 0; areaIndex < spawnAreas.Count; areaIndex++)
+		{
+			SpawnArea area = spawnAreas[areaIndex];
+			if (area == null || area.Center == null)
+			{
+				continue;
+			}
+
+			float radius = Mathf.Max(0.1f, area.Radius);
+			Vector3 center = area.Center.position;
+			Gizmos.color = new Color(1f, 0.75f, 0.1f, 0.9f);
+			Vector3 previousPoint = center + Vector3.right * radius;
+			for (int segment = 1; segment <= segmentCount; segment++)
+			{
+				float angle = segment * Mathf.PI * 2f / segmentCount;
+				Vector3 nextPoint = center + new Vector3(Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius);
+				Gizmos.DrawLine(previousPoint, nextPoint);
+				previousPoint = nextPoint;
+			}
+
+			if (!Application.isPlaying || area.ValidPositions == null)
+			{
+				continue;
+			}
+
+			Gizmos.color = new Color(0.2f, 1f, 0.35f, 0.95f);
+			for (int positionIndex = 0; positionIndex < area.ValidPositions.Count; positionIndex++)
+			{
+				Gizmos.DrawSphere(area.ValidPositions[positionIndex], 0.15f);
+			}
+		}
 	}
 }

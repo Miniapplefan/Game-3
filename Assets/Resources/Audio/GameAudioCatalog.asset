@@ -119,6 +119,27 @@ MonoBehaviour:
     loop: 0
     fadeInSeconds: 0
     fadeOutSeconds: 0
+  playerFootstep:
+    variants:
+    - clip: {fileID: 8300000, guid: c16cd5f2bea38864a8e76e30726c36ae, type: 3}
+      outputMixerGroup: {fileID: 5240380423540538734, guid: 0673a15e2a1d94a158df9d4179b29533, type: 2}
+      selectionWeight: 1
+    outputMixerGroup: {fileID: 5240380423540538734, guid: 0673a15e2a1d94a158df9d4179b29533, type: 2}
+    volume: 0.7
+    maxSimultaneousOneShots: 2
+    minRetriggerSeconds: 0
+    successivePitchWindowSeconds: 0
+    successivePitchStepSemitones: 0
+    successivePitchMaxSteps: 0
+    pitchRange: {x: 0.97, y: 1.03}
+    spatialBlend: 0.35
+    minDistance: 1
+    maxDistance: 12
+    rolloffMode: 0
+    priority: 64
+    loop: 0
+    fadeInSeconds: 0
+    fadeOutSeconds: 0
   bulletTimeStarted:
     variants:
     - clip: {fileID: 8300000, guid: 4ba39855759a43a4182b70096f3266d6, type: 3}
@@ -224,3 +245,24 @@ MonoBehaviour:
     loop: 1
     fadeInSeconds: 0.2
     fadeOutSeconds: 0.5
+  enemyFootstep:
+    variants:
+    - clip: {fileID: 8300000, guid: c16cd5f2bea38864a8e76e30726c36ae, type: 3}
+      outputMixerGroup: {fileID: 0}
+      selectionWeight: 1
+    outputMixerGroup: {fileID: -4040556137579352628, guid: 0673a15e2a1d94a158df9d4179b29533, type: 2}
+    volume: 1
+    maxSimultaneousOneShots: 8
+    minRetriggerSeconds: 0
+    successivePitchWindowSeconds: 0
+    successivePitchStepSemitones: 0
+    successivePitchMaxSteps: 0
+    pitchRange: {x: 0.9, y: 1.1}
+    spatialBlend: 1
+    minDistance: 3
+    maxDistance: 10
+    rolloffMode: 1
+    priority: 160
+    loop: 0
+    fadeInSeconds: 0
+    fadeOutSeconds: 0

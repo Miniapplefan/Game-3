@@ -28,6 +28,36 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 	public float aiHealth;
 
 	public bool isDead = false;
+	public bool IsIntentionalLocomotionActive
+	{
+		get
+		{
+			if (isDead || isKnockbacked)
+			{
+				return false;
+			}
+
+			if (!isAI)
+			{
+				return input != null
+					&& (input.getForward()
+						|| input.getBackward()
+						|| input.getLeft()
+						|| input.getRight());
+			}
+
+			if (agent == null)
+			{
+				agent = GetComponentInParent<NavMeshAgent>();
+			}
+
+			return agent != null
+				&& agent.enabled
+				&& agent.isOnNavMesh
+				&& !agent.isStopped
+				&& agent.desiredVelocity.sqrMagnitude > 0.0001f;
+		}
+	}
 
 	public bool isGodMode = false;
 
