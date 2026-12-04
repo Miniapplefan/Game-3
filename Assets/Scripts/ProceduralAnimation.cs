@@ -132,6 +132,30 @@ public class ProceduralAnimation : MonoBehaviour, IEnemyPoolResettable
         ResetRuntimeState();
     }
 
+    public void CollectPoolResetPoseTransforms(ISet<Transform> transforms)
+    {
+        if (transforms == null)
+        {
+            return;
+        }
+
+        AddPoolResetTransform(transforms, transform);
+        AddPoolResetTransform(transforms, leftFootTarget);
+        AddPoolResetTransform(transforms, rightFootTarget);
+        AddPoolResetTransform(transforms, leftFootTargetRig);
+        AddPoolResetTransform(transforms, rightFootTargetRig);
+        AddPoolResetTransform(transforms, pivot);
+        AddPoolResetTransform(transforms, scaler);
+    }
+
+    private static void AddPoolResetTransform(ISet<Transform> transforms, Transform candidate)
+    {
+        if (candidate != null)
+        {
+            transforms.Add(candidate);
+        }
+    }
+
     private void ResetRuntimeState()
     {
         lastLeftFootPos = leftFootTarget.position;

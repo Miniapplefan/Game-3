@@ -11,12 +11,24 @@ public abstract class SystemModel
     public int currentLevel;
     public float currentHealth;
 
+    private readonly int startingLevel;
+
+    protected int StartingLevel => startingLevel;
+
     public SystemModel(int currentLvl)
     {
+        startingLevel = currentLvl;
         currentLevelWithoutDamage = currentLvl;
         currentLevel = currentLvl;
         SetNameAndMaxLevel();
         InitCommands();
+    }
+
+    public virtual void ResetForPoolReuse()
+    {
+        currentLevelWithoutDamage = startingLevel;
+        currentLevel = startingLevel;
+        currentHealth = 0f;
     }
 
     /// <summary>

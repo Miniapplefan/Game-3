@@ -60,6 +60,25 @@ public class LegsModel : SystemModel
 		maxLevel = 4;
 	}
 
+	public override void ResetForPoolReuse()
+	{
+		base.ResetForPoolReuse();
+		rightLegHealth = StartingLevel;
+		leftLegHealth = StartingLevel;
+		rightLegCurrentHealth = 0f;
+		leftLegCurrentHealth = 0f;
+		moveDeaccelerationX = 0f;
+		moveDeaccelerationZ = 0f;
+		speedMultiplier = 1f;
+		taggingModifier = 100f;
+		taggingRecoveryRateCache = taggingRecoveryRate;
+		canMove = true;
+		tickTimer = 0f;
+		isBurstSpeed = true;
+		currentTickDuration = 0f;
+		moveSpeed = getMoveSpeed();
+	}
+
 	public override void UpgradeLevel(int amount)
 	{
 		base.UpgradeLevel(amount);

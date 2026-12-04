@@ -35,6 +35,14 @@ public class SensorsModel : SystemModel
         maxLevel = 4;
     }
 
+    public override void ResetForPoolReuse()
+    {
+        base.ResetForPoolReuse();
+        xRotation = 0f;
+        yRotation = 0f;
+        ResetHeadPitch();
+    }
+
     public void setHeadRotation(Vector2 rotation)
     {
         xRotation = rotation.x;

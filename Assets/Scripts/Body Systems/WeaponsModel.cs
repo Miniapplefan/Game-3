@@ -14,6 +14,7 @@ public class WeaponsModel : SystemModel
 
 
 	private int currentAllocationIndex;
+	private int initialAllocationIndex;
 	public bool[][] currentAllocations;
 
 	bool canFire = true;
@@ -47,6 +48,8 @@ public class WeaponsModel : SystemModel
 		gunsL[2] = gunSelectorL.ActiveGun3;
 
 		DetermineValidAllocations();
+		CycleToNextPowerAllocationDictionary();
+		initialAllocationIndex = currentAllocationIndex;
 	}
 
 	public override void SetNameAndMaxLevel()
@@ -57,6 +60,16 @@ public class WeaponsModel : SystemModel
 
 	protected override void InitCommands()
 	{
+	}
+
+	public override void ResetForPoolReuse()
+	{
+		base.ResetForPoolReuse();
+		canFire = true;
+		disruptionModifier = 100f;
+		disruptionRecoveryRateCache = disruptionRecoveryRate;
+		currentAllocationIndex = initialAllocationIndex;
+		ApplyCurrentPowerAllocation();
 	}
 
 	private void DetermineValidAllocations()
@@ -138,9 +151,15 @@ public class WeaponsModel : SystemModel
 		{
 			currentAllocationIndex = 0;
 		}
-		guns[0].isPowered = GetCurrentPowerAllocationDictionary()[0];
-		guns[1].isPowered = GetCurrentPowerAllocationDictionary()[1];
-		guns[2].isPowered = GetCurrentPowerAllocationDictionary()[2];
+		ApplyCurrentPowerAllocation();
+	}
+
+	private void ApplyCurrentPowerAllocation()
+	{
+		bool[] allocation = GetCurrentPowerAllocationDictionary();
+		guns[0].isPowered = allocation[0];
+		guns[1].isPowered = allocation[1];
+		guns[2].isPowered = allocation[2];
 	}
 
 	public bool[] GetCurrentPowerAllocationDictionary()

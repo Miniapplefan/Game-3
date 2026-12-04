@@ -45,6 +45,12 @@ public class HeadModel : SystemModel
 		maxLevel = 5;
 	}
 
+	public override void ResetForPoolReuse()
+	{
+		base.ResetForPoolReuse();
+		health = StartingLevel * 10;
+	}
+
 	protected override void InitCommands()
 	{
 	}

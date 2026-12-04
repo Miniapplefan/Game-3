@@ -197,6 +197,58 @@ public class ActiveRagdollController : MonoBehaviour, IEnemyPoolResettable
 		lastVelocity = rb != null ? rb.velocity : Vector3.zero;
 	}
 
+	public void CollectPoolResetPoseTransforms(ISet<Transform> transforms)
+	{
+		if (transforms == null)
+		{
+			return;
+		}
+
+		AddPoolResetTransform(transforms, transform);
+		if (bonesAndJoints != null)
+		{
+			for (int i = 0; i < bonesAndJoints.Length; i++)
+			{
+				AddPoolResetTransform(transforms, bonesAndJoints[i].bone);
+				AddPoolResetTransform(transforms, bonesAndJoints[i].joint != null ? bonesAndJoints[i].joint.transform : null);
+			}
+		}
+
+		AddPoolResetTransform(transforms, AnimatedRightFoot);
+		AddPoolResetTransform(transforms, AnimatedLeftFoot);
+		AddPoolResetTransform(transforms, RagdollRightFoot);
+		AddPoolResetTransform(transforms, RagdollLeftFoot);
+		AddPoolResetTransform(transforms, RagdollRightArm);
+		AddPoolResetTransform(transforms, RagdollRightWeapon);
+		AddPoolResetTransform(transforms, RagdollLeftArm);
+		AddPoolResetTransform(transforms, RagdollLeftWeapon);
+		AddPoolResetTransform(transforms, AnimatedHead);
+		AddPoolResetTransform(transforms, AnimatedRightArm);
+		AddPoolResetTransform(transforms, AnimatedRightWeapon);
+		AddPoolResetTransform(transforms, target);
+		AddPoolResetTransform(transforms, targetL);
+		AddPoolResetTransform(transforms, leftFoot);
+		AddPoolResetTransform(transforms, rightFoot);
+		AddPoolResetTransform(transforms, leftTarget);
+		AddPoolResetTransform(transforms, rightTarget);
+		AddPoolResetTransform(transforms, realHead);
+		AddPoolResetTransform(transforms, RagdollHead != null ? RagdollHead.transform : null);
+		AddPoolResetTransform(transforms, RagdollLeftFootRb != null ? RagdollLeftFootRb.transform : null);
+		AddPoolResetTransform(transforms, RagdollRightFootRb != null ? RagdollRightFootRb.transform : null);
+		AddPoolResetTransform(transforms, RagdollRightArmRb != null ? RagdollRightArmRb.transform : null);
+		AddPoolResetTransform(transforms, RagdollLeftArmRb != null ? RagdollLeftArmRb.transform : null);
+		AddPoolResetTransform(transforms, RagdollSpineLowerRb != null ? RagdollSpineLowerRb.transform : null);
+		AddPoolResetTransform(transforms, rb != null ? rb.transform : null);
+	}
+
+	private static void AddPoolResetTransform(ISet<Transform> transforms, Transform candidate)
+	{
+		if (candidate != null)
+		{
+			transforms.Add(candidate);
+		}
+	}
+
 	private void ResolveOwnerReferences()
 	{
 		if (bodyController == null)

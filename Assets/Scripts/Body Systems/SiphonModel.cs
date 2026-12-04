@@ -38,6 +38,15 @@ public class SiphonModel : SystemModel
 	{
 	}
 
+	public override void ResetForPoolReuse()
+	{
+		base.ResetForPoolReuse();
+		siphonTarget = null;
+		extended = false;
+		currentTimer = 0f;
+		dollars = 0f;
+	}
+
 	bool isLookingAtSiphonTarget()
 	{
 		RaycastHit hit;

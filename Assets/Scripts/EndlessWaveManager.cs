@@ -1,8 +1,10 @@
 using System.Collections;
 using System.Collections.Generic;
+using CrashKonijn.Goap.Behaviours;
 using TMPro;
 using UnityEngine;
 using UnityEngine.AI;
+using Unity.Profiling;
 
 [DisallowMultipleComponent]
 public class EndlessWaveManager : MonoBehaviour
@@ -12,6 +14,11 @@ public class EndlessWaveManager : MonoBehaviour
 	private const float GroupAreaDistanceScoreWeight = 0.35f;
 	private const float GroupAreaAngularScoreWeight = 0.65f;
 	private const float GroupAreaScoreJitter = 0.05f;
+	private static readonly ProfilerMarker TargetedPoseRestoreMarker = new ProfilerMarker("EndlessWave.TargetedPoseRestore");
+	private static readonly ProfilerMarker PhysicsRestoreMarker = new ProfilerMarker("EndlessWave.PhysicsRestore");
+	private static readonly ProfilerMarker BodyResetMarker = new ProfilerMarker("EndlessWave.BodyAndComponentReset");
+	private static readonly ProfilerMarker NavigationActivationMarker = new ProfilerMarker("EndlessWave.NavigationActivation");
+	private static readonly ProfilerMarker BrainActivationMarker = new ProfilerMarker("EndlessWave.BrainActivation");
 
 	[System.Serializable]
 	private sealed class EnemySpawnEntry
@@ -144,6 +151,7 @@ public class EndlessWaveManager : MonoBehaviour
 	private readonly HashSet<Transform> warnedOffMeshSpawnPoints = new HashSet<Transform>();
 	private readonly HashSet<SpawnArea> warnedInvalidSpawnAreas = new HashSet<SpawnArea>();
 	private readonly HashSet<SpawnArea> previousWaveSpawnAreas = new HashSet<SpawnArea>();
+	private readonly Queue<PendingActivation> pendingActivations = new Queue<PendingActivation>();
 	private Coroutine spawnCoroutine;
 	private Coroutine clearResultsCoroutine;
 	private Transform poolRoot;
@@ -184,6 +192,12 @@ public class EndlessWaveManager : MonoBehaviour
 		Corpse
 	}
 
+	private enum PendingActivationPhase
+	{
+		Navigation,
+		Decision
+	}
+
 	private sealed class TrackedEnemy
 	{
 		public PooledEnemy Enemy;
@@ -196,19 +210,31 @@ public class EndlessWaveManager : MonoBehaviour
 		public GameObject SourcePrefab;
 		public GameObject Root;
 		public BodyController Body;
-		public TransformState[] Transforms;
+		public TransformState[] PoseTransforms;
 		public RigidbodyState[] Rigidbodies;
 		public JointState[] Joints;
 		public ActiveRagdollController ActiveRagdoll;
 		public NavMeshAgent NavMeshAgent;
+		public AgentBehaviour GoapAgent;
 		public NPCBrain Brain;
 		public List<IEnemyPoolResettable> Resetters;
 		public bool ActiveRagdollInitiallyEnabled;
 		public bool NavMeshAgentInitiallyEnabled;
 		public bool NavMeshAgentInitiallyUpdatesPosition;
 		public bool NavMeshAgentInitiallyUpdatesRotation;
+		public bool GoapAgentInitiallyEnabled;
 		public bool HasBeenSpawned;
 		public bool IsAvailable;
+		public bool IsPendingActivation;
+		public int ActivationVersion;
+	}
+
+	private sealed class PendingActivation
+	{
+		public PooledEnemy Enemy;
+		public PendingActivationPhase Phase;
+		public int EarliestFrame;
+		public int Version;
 	}
 
 	private struct GroupSpawnRequest
@@ -230,7 +256,6 @@ public class EndlessWaveManager : MonoBehaviour
 		public Vector3 LocalPosition;
 		public Quaternion LocalRotation;
 		public Vector3 LocalScale;
-		public bool ActiveSelf;
 	}
 
 	private struct RigidbodyState
@@ -532,12 +557,14 @@ public class EndlessWaveManager : MonoBehaviour
 
 	private void Update()
 	{
+		AdvancePendingActivation();
 		UpdateTrackedEnemies();
 	}
 
 	private void OnDisable()
 	{
 		StopSpawning();
+		CompletePendingActivationsImmediately();
 	}
 
 	private void OnDestroy()
@@ -562,6 +589,7 @@ public class EndlessWaveManager : MonoBehaviour
 		selectedSpawnAreas.Clear();
 		groupSpawnRequests.Clear();
 		previousWaveSpawnAreas.Clear();
+		pendingActivations.Clear();
 		availableEnemiesByPrefab.Clear();
 		pooledEnemies.Clear();
 		ActiveEnemyCount = 0;
@@ -1298,6 +1326,7 @@ public class EndlessWaveManager : MonoBehaviour
 
 				if (pooledEnemy.Body.isDead)
 				{
+					CancelPendingActivation(pooledEnemy);
 					enemy.State = EnemyState.Corpse;
 					enemy.CleanupTime = Time.time + corpseLifetime;
 					ActiveEnemyCount = Mathf.Max(0, ActiveEnemyCount - 1);
@@ -1471,16 +1500,20 @@ public class EndlessWaveManager : MonoBehaviour
 			return null;
 		}
 
+		ActiveRagdollController activeRagdoll = enemyRoot.GetComponentInChildren<ActiveRagdollController>(true);
+		ProceduralAnimation proceduralAnimation = enemyRoot.GetComponentInChildren<ProceduralAnimation>(true);
+		RigidbodyState[] rigidbodyStates = CaptureRigidbodies(enemyRoot);
 		PooledEnemy enemy = new PooledEnemy
 		{
 			SourcePrefab = sourcePrefab,
 			Root = enemyRoot,
 			Body = body,
-			Transforms = CaptureTransforms(enemyRoot),
-			Rigidbodies = CaptureRigidbodies(enemyRoot),
+			PoseTransforms = CaptureTargetedPose(enemyRoot, rigidbodyStates, body, activeRagdoll, proceduralAnimation),
+			Rigidbodies = rigidbodyStates,
 			Joints = CaptureJoints(enemyRoot),
-			ActiveRagdoll = enemyRoot.GetComponentInChildren<ActiveRagdollController>(true),
+			ActiveRagdoll = activeRagdoll,
 			NavMeshAgent = enemyRoot.GetComponentInChildren<NavMeshAgent>(true),
+			GoapAgent = enemyRoot.GetComponentInChildren<AgentBehaviour>(true),
 			Brain = enemyRoot.GetComponentInChildren<NPCBrain>(true),
 			Resetters = FindPoolResettables(enemyRoot),
 			IsAvailable = true
@@ -1489,6 +1522,7 @@ public class EndlessWaveManager : MonoBehaviour
 		enemy.NavMeshAgentInitiallyEnabled = enemy.NavMeshAgent != null && enemy.NavMeshAgent.enabled;
 		enemy.NavMeshAgentInitiallyUpdatesPosition = enemy.NavMeshAgent != null && enemy.NavMeshAgent.updatePosition;
 		enemy.NavMeshAgentInitiallyUpdatesRotation = enemy.NavMeshAgent != null && enemy.NavMeshAgent.updateRotation;
+		enemy.GoapAgentInitiallyEnabled = enemy.GoapAgent != null && enemy.GoapAgent.enabled;
 
 		enemyRoot.SetActive(false);
 		pooledEnemies.Add(enemy);
@@ -1504,21 +1538,35 @@ public class EndlessWaveManager : MonoBehaviour
 	{
 		enemy.Root.SetActive(false);
 		enemy.Root.transform.SetParent(null, true);
-		RestoreCachedState(enemy);
 		bool isReusedEnemy = enemy.HasBeenSpawned;
+		Vector3 spawnPosition = ResolveNavMeshSpawnPosition(enemy, requestedPosition, warningContext);
 
 		if (isReusedEnemy)
 		{
+			CancelPendingActivation(enemy);
+			RestoreTargetedState(enemy);
+			if (enemy.Brain != null)
+			{
+				enemy.Brain.enabled = false;
+			}
+			if (enemy.GoapAgent != null)
+			{
+				enemy.GoapAgent.enabled = false;
+			}
+			if (enemy.NavMeshAgent != null)
+			{
+				enemy.NavMeshAgent.enabled = false;
+			}
 			enemy.Body.PrepareForPoolActivation();
 		}
 
-		Vector3 spawnPosition = ResolveNavMeshSpawnPosition(enemy, requestedPosition, warningContext);
 		enemy.Root.transform.SetPositionAndRotation(spawnPosition, requestedRotation);
 		enemy.Root.SetActive(true);
 
 		if (isReusedEnemy)
 		{
-			ResetEnemyForPoolReuse(enemy);
+			ResetEnemyForPoolReusePhaseOne(enemy);
+			QueuePendingActivation(enemy);
 		}
 
 		enemy.HasBeenSpawned = true;
@@ -1555,44 +1603,179 @@ public class EndlessWaveManager : MonoBehaviour
 		return requestedPosition;
 	}
 
-	private static void ResetEnemyForPoolReuse(PooledEnemy enemy)
+	private static void ResetEnemyForPoolReusePhaseOne(PooledEnemy enemy)
 	{
-		// Body models must exist before movement and decision components read them.
-		enemy.Body.ResetForPoolReuse();
-
-		if (enemy.NavMeshAgent != null)
+		using (BodyResetMarker.Auto())
 		{
-			enemy.NavMeshAgent.enabled = enemy.NavMeshAgentInitiallyEnabled;
-			enemy.NavMeshAgent.updatePosition = enemy.NavMeshAgentInitiallyUpdatesPosition;
-			enemy.NavMeshAgent.updateRotation = enemy.NavMeshAgentInitiallyUpdatesRotation;
-			if (enemy.NavMeshAgent.enabled && enemy.NavMeshAgent.isOnNavMesh)
+			// Body models must exist before movement and decision components read them.
+			enemy.Body.ResetForPoolReuse();
+
+			for (int i = 0; i < enemy.Resetters.Count; i++)
 			{
-				enemy.NavMeshAgent.isStopped = false;
-				enemy.NavMeshAgent.ResetPath();
-				enemy.NavMeshAgent.velocity = Vector3.zero;
-			}
-		}
+				IEnemyPoolResettable resetter = enemy.Resetters[i];
+				if (resetter == null
+					|| ReferenceEquals(resetter, enemy.Body)
+					|| ReferenceEquals(resetter, enemy.Brain)
+					|| IsNavigationResetter(resetter))
+				{
+					continue;
+				}
 
-		for (int i = 0; i < enemy.Resetters.Count; i++)
+				resetter.ResetForPoolReuse();
+			}
+
+			enemy.Body.RestoreOwnedVisualStateForPoolReuse();
+		}
+	}
+
+	private static bool IsNavigationResetter(IEnemyPoolResettable resetter)
+	{
+		return resetter is AgentMoveBehavior || resetter is AgentLookBehavior;
+	}
+
+	private void QueuePendingActivation(PooledEnemy enemy)
+	{
+		enemy.IsPendingActivation = true;
+		enemy.ActivationVersion++;
+		pendingActivations.Enqueue(new PendingActivation
 		{
-			IEnemyPoolResettable resetter = enemy.Resetters[i];
-			if (resetter == null || ReferenceEquals(resetter, enemy.Body) || ReferenceEquals(resetter, enemy.Brain))
+			Enemy = enemy,
+			Phase = PendingActivationPhase.Navigation,
+			EarliestFrame = Time.frameCount + 1,
+			Version = enemy.ActivationVersion
+		});
+	}
+
+	private void AdvancePendingActivation()
+	{
+		while (pendingActivations.Count > 0)
+		{
+			PendingActivation pending = pendingActivations.Peek();
+			if (pending.EarliestFrame > Time.frameCount)
+			{
+				return;
+			}
+
+			pendingActivations.Dequeue();
+			if (!IsPendingActivationValid(pending))
 			{
 				continue;
 			}
 
-			resetter.ResetForPoolReuse();
+			if (pending.Phase == PendingActivationPhase.Navigation)
+			{
+				ActivateNavigation(pending.Enemy);
+				if (IsPendingActivationValid(pending))
+				{
+					pending.Phase = PendingActivationPhase.Decision;
+					pending.EarliestFrame = Time.frameCount + 1;
+					pendingActivations.Enqueue(pending);
+				}
+				return;
+			}
+
+			ActivateBrain(pending.Enemy);
+			pending.Enemy.IsPendingActivation = false;
+			return;
+		}
+	}
+
+	private static bool IsPendingActivationValid(PendingActivation pending)
+	{
+		PooledEnemy enemy = pending?.Enemy;
+		return enemy != null
+			&& enemy.Root != null
+			&& enemy.Body != null
+			&& !enemy.IsAvailable
+			&& !enemy.Body.isDead
+			&& enemy.IsPendingActivation
+			&& enemy.ActivationVersion == pending.Version;
+	}
+
+	private static void ActivateNavigation(PooledEnemy enemy)
+	{
+		using (NavigationActivationMarker.Auto())
+		{
+			NavMeshAgent agent = enemy.NavMeshAgent;
+			if (agent != null)
+			{
+				agent.enabled = false;
+				agent.updatePosition = enemy.NavMeshAgentInitiallyUpdatesPosition;
+				agent.updateRotation = enemy.NavMeshAgentInitiallyUpdatesRotation;
+				agent.enabled = enemy.NavMeshAgentInitiallyEnabled;
+				if (agent.enabled)
+				{
+					agent.Warp(agent.transform.position);
+					if (agent.isOnNavMesh)
+					{
+						agent.isStopped = false;
+						agent.ResetPath();
+						agent.velocity = Vector3.zero;
+					}
+				}
+			}
+
+			for (int i = 0; i < enemy.Resetters.Count; i++)
+			{
+				IEnemyPoolResettable resetter = enemy.Resetters[i];
+				if (resetter != null && IsNavigationResetter(resetter))
+				{
+					resetter.ResetForPoolReuse();
+				}
+			}
+
+			if (agent != null && agent.enabled && !agent.isOnNavMesh)
+			{
+				Debug.LogWarning($"Pooled enemy '{enemy.Root.name}' was reset but could not bind to the NavMesh.", enemy.Root);
+			}
+		}
+	}
+
+	private static void ActivateBrain(PooledEnemy enemy)
+	{
+		using (BrainActivationMarker.Auto())
+		{
+			if (enemy.GoapAgent != null)
+			{
+				enemy.GoapAgent.enabled = enemy.GoapAgentInitiallyEnabled;
+			}
+			if (enemy.Brain != null)
+			{
+				enemy.Brain.ResetForPoolReuse();
+			}
+		}
+	}
+
+	private void CancelPendingActivation(PooledEnemy enemy)
+	{
+		if (enemy == null || !enemy.IsPendingActivation)
+		{
+			return;
 		}
 
-		// Replanning happens last so all state and NavMesh settings are ready first.
-		if (enemy.Brain != null)
-		{
-			enemy.Brain.ResetForPoolReuse();
-		}
+		enemy.IsPendingActivation = false;
+		enemy.ActivationVersion++;
+	}
 
-		if (enemy.NavMeshAgent != null && enemy.NavMeshAgent.enabled && !enemy.NavMeshAgent.isOnNavMesh)
+	private void CompletePendingActivationsImmediately()
+	{
+		while (pendingActivations.Count > 0)
 		{
-			Debug.LogWarning($"Pooled enemy '{enemy.Root.name}' was reset but could not bind to the NavMesh.", enemy.Root);
+			PendingActivation pending = pendingActivations.Dequeue();
+			if (!IsPendingActivationValid(pending))
+			{
+				continue;
+			}
+
+			if (pending.Phase == PendingActivationPhase.Navigation)
+			{
+				ActivateNavigation(pending.Enemy);
+			}
+			if (!pending.Enemy.Body.isDead && !pending.Enemy.IsAvailable)
+			{
+				ActivateBrain(pending.Enemy);
+			}
+			pending.Enemy.IsPendingActivation = false;
 		}
 	}
 
@@ -1618,6 +1801,7 @@ public class EndlessWaveManager : MonoBehaviour
 			return;
 		}
 
+		CancelPendingActivation(enemy);
 		enemy.Root.SetActive(false);
 		enemy.Root.transform.SetParent(poolRoot, false);
 		enemy.Resetters = FindPoolResettables(enemy.Root);
@@ -1636,21 +1820,40 @@ public class EndlessWaveManager : MonoBehaviour
 		return availableEnemies;
 	}
 
-	private static TransformState[] CaptureTransforms(GameObject root)
+	private static TransformState[] CaptureTargetedPose(
+		GameObject root,
+		RigidbodyState[] rigidbodyStates,
+		BodyController body,
+		ActiveRagdollController activeRagdoll,
+		ProceduralAnimation proceduralAnimation)
 	{
-		Transform[] transforms = root.GetComponentsInChildren<Transform>(true);
-		TransformState[] states = new TransformState[transforms.Length];
-		for (int i = 0; i < transforms.Length; i++)
+		HashSet<Transform> transforms = new HashSet<Transform>();
+		for (int i = 0; i < rigidbodyStates.Length; i++)
 		{
-			Transform cachedTransform = transforms[i];
-			states[i] = new TransformState
+			Rigidbody rigidbody = rigidbodyStates[i].Rigidbody;
+			if (rigidbody != null)
+			{
+				transforms.Add(rigidbody.transform);
+			}
+		}
+
+		body?.CollectPoolResetPoseTransforms(transforms);
+		activeRagdoll?.CollectPoolResetPoseTransforms(transforms);
+		proceduralAnimation?.CollectPoolResetPoseTransforms(transforms);
+		transforms.Remove(root.transform);
+
+		TransformState[] states = new TransformState[transforms.Count];
+		int stateIndex = 0;
+		foreach (Transform cachedTransform in transforms)
+		{
+			states[stateIndex] = new TransformState
 			{
 				Transform = cachedTransform,
 				LocalPosition = cachedTransform.localPosition,
 				LocalRotation = cachedTransform.localRotation,
-				LocalScale = cachedTransform.localScale,
-				ActiveSelf = cachedTransform.gameObject.activeSelf
+				LocalScale = cachedTransform.localScale
 			};
+			stateIndex++;
 		}
 
 		return states;
@@ -1698,56 +1901,61 @@ public class EndlessWaveManager : MonoBehaviour
 		return states;
 	}
 
-	private static void RestoreCachedState(PooledEnemy enemy)
+	private static void RestoreTargetedState(PooledEnemy enemy)
 	{
-		for (int i = 0; i < enemy.Transforms.Length; i++)
+		using (TargetedPoseRestoreMarker.Auto())
 		{
-			TransformState state = enemy.Transforms[i];
-			if (state.Transform == null || state.Transform == enemy.Root.transform)
+			for (int i = 0; i < enemy.PoseTransforms.Length; i++)
 			{
-				continue;
-			}
+				TransformState state = enemy.PoseTransforms[i];
+				if (state.Transform == null)
+				{
+					continue;
+				}
 
-			state.Transform.localPosition = state.LocalPosition;
-			state.Transform.localRotation = state.LocalRotation;
-			state.Transform.localScale = state.LocalScale;
-			state.Transform.gameObject.SetActive(state.ActiveSelf);
+				state.Transform.localPosition = state.LocalPosition;
+				state.Transform.localRotation = state.LocalRotation;
+				state.Transform.localScale = state.LocalScale;
+			}
 		}
 
-		for (int i = 0; i < enemy.Joints.Length; i++)
+		using (PhysicsRestoreMarker.Auto())
 		{
-			JointState state = enemy.Joints[i];
-			if (state.Joint == null)
+			for (int i = 0; i < enemy.Joints.Length; i++)
 			{
-				continue;
+				JointState state = enemy.Joints[i];
+				if (state.Joint == null)
+				{
+					continue;
+				}
+
+				state.Joint.angularXDrive = state.AngularXDrive;
+				state.Joint.angularYZDrive = state.AngularYZDrive;
+				state.Joint.slerpDrive = state.SlerpDrive;
 			}
 
-			state.Joint.angularXDrive = state.AngularXDrive;
-			state.Joint.angularYZDrive = state.AngularYZDrive;
-			state.Joint.slerpDrive = state.SlerpDrive;
-		}
-
-		for (int i = 0; i < enemy.Rigidbodies.Length; i++)
-		{
-			RigidbodyState state = enemy.Rigidbodies[i];
-			Rigidbody body = state.Rigidbody;
-			if (body == null)
+			for (int i = 0; i < enemy.Rigidbodies.Length; i++)
 			{
-				continue;
-			}
+				RigidbodyState state = enemy.Rigidbodies[i];
+				Rigidbody body = state.Rigidbody;
+				if (body == null)
+				{
+					continue;
+				}
 
-			body.drag = state.Drag;
-			body.angularDrag = state.AngularDrag;
-			body.isKinematic = state.IsKinematic;
-			body.useGravity = state.UseGravity;
-			body.constraints = state.Constraints;
-			body.collisionDetectionMode = state.CollisionDetectionMode;
-			body.interpolation = state.Interpolation;
-			if (!body.isKinematic)
-			{
-				body.velocity = Vector3.zero;
-				body.angularVelocity = Vector3.zero;
-				body.Sleep();
+				body.drag = state.Drag;
+				body.angularDrag = state.AngularDrag;
+				body.isKinematic = state.IsKinematic;
+				body.useGravity = state.UseGravity;
+				body.constraints = state.Constraints;
+				body.collisionDetectionMode = state.CollisionDetectionMode;
+				body.interpolation = state.Interpolation;
+				if (!body.isKinematic)
+				{
+					body.velocity = Vector3.zero;
+					body.angularVelocity = Vector3.zero;
+					body.Sleep();
+				}
 			}
 		}
 

@@ -61,6 +61,19 @@ namespace CrashKonijn.Goap.Behaviours
             
             this.config = GoapConfig.Default;
             this.runner = new Classes.Runners.GoapRunner();
+
+            if (this.configInitializer == null)
+            {
+                this.configInitializer = this.GetComponent<GoapConfigInitializerBase>();
+                if (this.configInitializer != null)
+                {
+                    // As with factory references, entering Play Mode without a scene reload can
+                    // leave the serialized component reference stale after a script recompile.
+                    Debug.LogWarning(
+                        $"GoapRunnerBehaviour restored its stale config initializer from '{this.configInitializer.GetType().Name}'.",
+                        this);
+                }
+            }
             
             if (this.configInitializer != null)
                 this.configInitializer.InitConfig(this.config);
@@ -82,10 +95,43 @@ namespace CrashKonijn.Goap.Behaviours
             
             var goapSetFactory = new GoapSetFactory(this.config);
 
-            this.goapSetConfigFactories.ForEach(factory =>
+            for (var i = 0; i < this.goapSetConfigFactories.Count; i++)
             {
+                var factory = this.goapSetConfigFactories[i];
+                if (factory == null)
+                {
+                    factory = this.FindAttachedFactoryNotAlreadyConfigured();
+                    if (factory == null)
+                    {
+                        Debug.LogError(
+                            $"GoapRunnerBehaviour has a missing GOAP set factory at index {i} and no replacement factory is attached.",
+                            this);
+                        continue;
+                    }
+
+                    // Unity can leave stale component references behind when entering Play Mode
+                    // without reloading the scene after scripts have recompiled. The factory is
+                    // still attached to this object, so repair the runtime list before creating sets.
+                    this.goapSetConfigFactories[i] = factory;
+                    Debug.LogWarning(
+                        $"GoapRunnerBehaviour restored the stale GOAP set factory at index {i} from '{factory.GetType().Name}'.",
+                        this);
+                }
+
                 this.Register(goapSetFactory.Create(factory.Create()));
-            });
+            }
+        }
+
+        private GoapSetFactoryBase FindAttachedFactoryNotAlreadyConfigured()
+        {
+            var attachedFactories = this.GetComponents<GoapSetFactoryBase>();
+            foreach (var attachedFactory in attachedFactories)
+            {
+                if (attachedFactory != null && !this.goapSetConfigFactories.Contains(attachedFactory))
+                    return attachedFactory;
+            }
+
+            return null;
         }
 
         public Graph GetGraph(IGoapSet goapSet) => this.runner.GetGraph(goapSet);

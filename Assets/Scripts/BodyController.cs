@@ -508,8 +508,6 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 			}
 		}
 
-		weapons.CycleToNextPowerAllocationDictionary();
-
 		return models;
 	}
 
@@ -531,6 +529,35 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 
 
 		head.RaiseDeath += Die;
+	}
+
+	private void ResetSystemsForPoolReuse()
+	{
+		for (int i = 0; i < systemControllers.Count; i++)
+		{
+			systemControllers[i]?.ResetForPoolReuse();
+		}
+
+		if (!isAI)
+		{
+			return;
+		}
+
+		if (legs != null)
+		{
+			legs.rightLegCurrentHealth = aiHealth / 2f;
+			legs.leftLegCurrentHealth = aiHealth / 2f;
+		}
+
+		if (weapons != null)
+		{
+			weapons.currentHealth = aiHealth / 2f;
+		}
+
+		if (head != null)
+		{
+			head.currentHealth = aiHealth;
+		}
 	}
 
 	public void PrepareForPoolActivation()
@@ -649,12 +676,10 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 		}
 
 		rb = rb != null ? rb : GetComponent<Rigidbody>();
-		systemControllers = InitSystems();
-		SubscribeSystemEvents();
+		ResetSystemsForPoolReuse();
 
 		if (bodyState != null)
 		{
-			bodyState.Init(systemControllers, heatContainer, this);
 			bodyState.ResetForPoolReuse();
 		}
 
@@ -673,6 +698,81 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 		}
 
 		UpdateAimPointIndicatorVisibility();
+	}
+
+	public void RestoreOwnedVisualStateForPoolReuse()
+	{
+		SetBreakoutAimAssistDebugVolumesActive(false);
+		UpdateAimPointIndicatorVisibility();
+
+		if (weapons == null || weapons.guns == null || weapons.currentAllocations == null || weapons.currentAllocations.Length == 0)
+		{
+			return;
+		}
+
+		bool[] allocation = weapons.GetCurrentPowerAllocationDictionary();
+		SetPoolGaugeState(weapon1gauge, allocation, 0);
+		SetPoolGaugeState(weapon2gauge, allocation, 1);
+		SetPoolGaugeState(weapon3gauge, allocation, 2);
+	}
+
+	public void CollectPoolResetPoseTransforms(ISet<Transform> transforms)
+	{
+		if (transforms == null)
+		{
+			return;
+		}
+
+		AddPoolResetTransform(transforms, transform);
+		AddPoolResetTransform(transforms, siphonHead);
+		AddPoolResetTransform(transforms, siphonArm);
+		AddPoolResetTransform(transforms, weaponRigidbody != null ? weaponRigidbody.transform : null);
+		AddPoolResetTransform(transforms, rb != null ? rb.transform : null);
+		AddPoolResetTransform(transforms, ragdollCore != null ? ragdollCore.transform : null);
+		AddPoolResetTransform(transforms, upperTorsoRb != null ? upperTorsoRb.transform : null);
+		AddPoolResetTransform(transforms, physicalHead != null ? physicalHead.transform : null);
+		AddPoolResetTransform(transforms, headObject != null ? headObject.transform : null);
+		AddPoolResetTransform(transforms, headObjectL != null ? headObjectL.transform : null);
+		AddPoolResetTransform(transforms, headObjectTransformCache);
+		AddPoolResetTransform(transforms, headObjectAimOffset);
+		AddPoolResetTransform(transforms, headObjectAimOffsetL);
+		AddPoolResetTransform(transforms, aimCam != null ? aimCam.transform : null);
+		AddPoolResetTransform(transforms, weaponAimPoint);
+		AddPoolResetTransform(transforms, weaponAimPointL);
+		AddPoolResetTransform(transforms, weaponStandbyPointR);
+		AddPoolResetTransform(transforms, weaponStandbyPointL);
+		AddPoolResetTransform(transforms, elbowTargetR);
+		AddPoolResetTransform(transforms, elbowTargetL);
+		AddPoolResetTransform(transforms, taggingTarget);
+		AddPoolResetTransform(transforms, torsoAimPoint);
+		AddPoolResetTransform(transforms, upperTorsoJoint != null ? upperTorsoJoint.transform : null);
+		AddPoolResetTransform(transforms, middleTorsoJoint != null ? middleTorsoJoint.transform : null);
+		AddPoolResetTransform(transforms, upperRightArmJoint != null ? upperRightArmJoint.transform : null);
+		AddPoolResetTransform(transforms, headAimConstraint != null ? headAimConstraint.transform : null);
+		AddPoolResetTransform(transforms, headCounterleanConstraint != null ? headCounterleanConstraint.transform : null);
+		AddPoolResetTransform(transforms, upperTorsoLeanConstraint != null ? upperTorsoLeanConstraint.transform : null);
+		AddPoolResetTransform(transforms, middleTorsoLeanConstraint != null ? middleTorsoLeanConstraint.transform : null);
+		AddPoolResetTransform(transforms, upperTorsoMac != null ? upperTorsoMac.transform : null);
+		AddPoolResetTransform(transforms, lowerTorsoMac != null ? lowerTorsoMac.transform : null);
+	}
+
+	private static void AddPoolResetTransform(ISet<Transform> transforms, Transform candidate)
+	{
+		if (candidate != null)
+		{
+			transforms.Add(candidate);
+		}
+	}
+
+	private void SetPoolGaugeState(GameObject gauge, bool[] allocation, int gunIndex)
+	{
+		if (gauge == null || allocation == null || gunIndex < 0 || gunIndex >= allocation.Length)
+		{
+			return;
+		}
+
+		Gun gun = gunIndex < weapons.guns.Length ? weapons.guns[gunIndex] : null;
+		gauge.SetActive(allocation[gunIndex] && (gun == null || gun.isCharged()));
 	}
 
 	SystemModel GetSystem(BodyInfo.systemID sysID)
