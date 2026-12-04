@@ -67,6 +67,17 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 	public int radialClaimSectorExclusionRadius = 1;
 	public float radialRecoveryMinDistanceMultiplier = 0.5f;
 	public float radialRecoveryMaxDistanceMultiplier = 1f;
+
+	// Early approach staging
+	public bool enableDepartureLane = true;
+	public float departureLaneForwardDistance = 4f;
+	public float departureLaneMaxLateralDistance = 7f;
+	public float departureLaneMinTargetDistanceMultiplier = 1.25f;
+	public bool enableOuterFlankStaging = true;
+	public float outerFlankStagingDistanceMultiplier = 1.5f;
+	public float outerFlankStagingCurrentDistanceFraction = 0.7f;
+	public float outerFlankStagingMinExtraDistance = 3f;
+	public float outerFlankStagingActivationBuffer = 1f;
 	public bool enableWideFlankSelection = true;
 	public int wideFlankOppositeClusterWeight = 100;
 	public int wideFlankNearestClaimWeight = 25;
@@ -179,6 +190,14 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 		public Vector3 LastKnownTargetPosition;
 		public Vector3 ClaimedPosition;
 		public BodyState AgentBodyState;
+		public RadialApproachPhase ApproachPhase;
+	}
+
+	private enum RadialApproachPhase
+	{
+		InnerAttack,
+		DepartureLane,
+		OuterFlank,
 	}
 
 	private struct TacticalCandidate
@@ -766,6 +785,7 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 		claim.ClaimedPosition = runtimeState.CombatShuffleStrategicClaimPosition;
 		claim.LastKnownAgentPosition = context.AgentPosition;
 		claim.LastKnownTargetPosition = context.TargetPosition;
+		claim.ApproachPhase = RadialApproachPhase.InnerAttack;
 		claim.AgentBodyState = context.BodyState;
 		runtimeState.LastClaimedSectorIndex = runtimeState.CombatShuffleSectorIndex;
 	}
@@ -936,7 +956,7 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 			if (TryReuseClaimedPosition(agent, claim, targetPosition, out bestPoint))
 			{
 				ResetClaimedSectorFailures(runtimeState);
-				UpdateAngleClaim(targetTransform, agentId, claim.SectorIndex, bestPoint, agent.transform.position, targetPosition, runtimeState);
+				UpdateAngleClaim(targetTransform, agentId, claim.SectorIndex, bestPoint, agent.transform.position, targetPosition, runtimeState, claim.ApproachPhase);
 				return true;
 			}
 		}
@@ -1061,7 +1081,7 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 			return false;
 		}
 
-		if (!HasLineOfSight(resolvedPoint, targetPosition))
+		if (claim.ApproachPhase == RadialApproachPhase.InnerAttack && !HasLineOfSight(resolvedPoint, targetPosition))
 		{
 			return false;
 		}
@@ -1507,6 +1527,32 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 
 		attemptedMask |= sectorMask;
 
+		bool hasExistingClaim = SharedAngleClaims.TryGetClaim(targetTransform, agentId, out AngleClaim existingClaim)
+			&& existingClaim != null;
+		bool reachedExistingClaim = hasExistingClaim && HasReachedClaimedPosition(agent, existingClaim);
+		RadialApproachPhase existingPhase = hasExistingClaim
+			? existingClaim.ApproachPhase
+			: RadialApproachPhase.InnerAttack;
+
+		bool shouldTryDepartureLane = !hasExistingClaim
+			|| (existingPhase == RadialApproachPhase.DepartureLane && !reachedExistingClaim);
+		if (shouldTryDepartureLane
+			&& TryGetDepartureLanePoint(agent, targetState, targetPosition, sectorIndex, agentId, weaponRange, out bestPoint))
+		{
+			UpdateAngleClaim(targetTransform, agentId, sectorIndex, bestPoint, agent.transform.position, targetPosition, runtimeState, RadialApproachPhase.DepartureLane);
+			return true;
+		}
+
+		bool shouldTryOuterFlank = !hasExistingClaim
+			|| existingPhase == RadialApproachPhase.DepartureLane
+			|| (existingPhase == RadialApproachPhase.OuterFlank && !reachedExistingClaim);
+		if (shouldTryOuterFlank
+			&& TryGetOuterFlankStagingPoint(agent, targetState, targetPosition, sectorIndex, agentId, weaponRange, maxDistanceMultiplier, out bestPoint))
+		{
+			UpdateAngleClaim(targetTransform, agentId, sectorIndex, bestPoint, agent.transform.position, targetPosition, runtimeState, RadialApproachPhase.OuterFlank);
+			return true;
+		}
+
 		if (!TryGetBestTacticalPoint(agent, bodyState, targetAimPosition, targetState, targetTransform, targetPosition, sectorIndex, agentId, weaponRange, minDistanceMultiplier, maxDistanceMultiplier, out bestPoint)
 			&& !TryGetCompressedFlankTacticalPoint(agent, bodyState, targetAimPosition, targetState, targetTransform, targetPosition, sectorIndex, agentId, weaponRange, out bestPoint))
 		{
@@ -1514,6 +1560,143 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 		}
 
 		UpdateAngleClaim(targetTransform, agentId, sectorIndex, bestPoint, agent.transform.position, targetPosition, runtimeState);
+		return true;
+	}
+
+	private bool HasReachedClaimedPosition(IMonoAgent agent, AngleClaim claim)
+	{
+		if (agent == null || claim == null)
+		{
+			return false;
+		}
+
+		float reachedDistance = Mathf.Max(0.1f, radialDestinationReachedDistance);
+		return (agent.transform.position - claim.ClaimedPosition).sqrMagnitude <= reachedDistance * reachedDistance;
+	}
+
+	private bool TryGetDepartureLanePoint(IMonoAgent agent, TargetAngleClaimState targetState, Vector3 targetPosition, int sectorIndex, int agentId, float weaponRange, out Vector3 departurePoint)
+	{
+		departurePoint = agent.transform.position;
+		if (!enableDepartureLane || weaponRange <= 0f)
+		{
+			return false;
+		}
+
+		float forwardDistance = Mathf.Max(0.5f, departureLaneForwardDistance);
+		float currentDistance = Vector3.Distance(agent.transform.position, targetPosition);
+		float minimumTargetDistance = Mathf.Max(
+			weaponRange * Mathf.Max(1f, departureLaneMinTargetDistanceMultiplier),
+			weaponRange + forwardDistance + radialDestinationReachedDistance);
+		if (currentDistance <= minimumTargetDistance)
+		{
+			return false;
+		}
+
+		Vector3 forward = targetPosition - agent.transform.position;
+		forward.y = 0f;
+		if (forward.sqrMagnitude < 0.0001f)
+		{
+			return false;
+		}
+
+		forward.Normalize();
+		Vector3 right = Vector3.Cross(Vector3.up, forward);
+		int currentSector = GetSectorIndex(targetPosition, agent.transform.position);
+		int signedSectorOffset = GetSignedSectorOffset(currentSector, sectorIndex);
+		float absoluteSectorOffset = Mathf.Abs(signedSectorOffset);
+		float maxSectorOffset = Mathf.Max(1f, RadialSectorCount / 2);
+		float lateralFraction = absoluteSectorOffset <= 0f
+			? 0f
+			: Mathf.Lerp(0.45f, 1f, Mathf.Clamp01((absoluteSectorOffset - 1f) / (maxSectorOffset - 1f)));
+		float lateralDistance = Mathf.Sign(signedSectorOffset)
+			* Mathf.Max(0f, departureLaneMaxLateralDistance)
+			* lateralFraction;
+		Vector3 rawPoint = agent.transform.position + forward * forwardDistance + right * lateralDistance;
+
+		if (!TryResolveTacticalReachablePoint(agent, rawPoint, targetPosition, out Vector3 resolvedPoint, out bool pathTooCloseToTarget)
+			|| pathTooCloseToTarget)
+		{
+			return false;
+		}
+
+		float minimumDisplacement = Mathf.Max(0.5f, radialDestinationReachedDistance);
+		if ((resolvedPoint - agent.transform.position).sqrMagnitude <= minimumDisplacement * minimumDisplacement
+			|| Vector3.Distance(resolvedPoint, targetPosition) <= weaponRange)
+		{
+			return false;
+		}
+
+		float separationSqr = tacticalClaimedPositionSeparation * tacticalClaimedPositionSeparation;
+		if (GetNearestClaimedPositionDistanceSqr(targetState, agentId, resolvedPoint) < separationSqr)
+		{
+			return false;
+		}
+
+		departurePoint = resolvedPoint;
+		return true;
+	}
+
+	private int GetSignedSectorOffset(int fromSector, int toSector)
+	{
+		int offset = WrapSectorIndex(toSector - fromSector);
+		if (offset > RadialSectorCount / 2)
+		{
+			offset -= RadialSectorCount;
+		}
+
+		return offset;
+	}
+
+	private bool TryGetOuterFlankStagingPoint(IMonoAgent agent, TargetAngleClaimState targetState, Vector3 targetPosition, int sectorIndex, int agentId, float weaponRange, float innerMaxDistanceMultiplier, out Vector3 stagingPoint)
+	{
+		stagingPoint = agent.transform.position;
+		if (!enableOuterFlankStaging || weaponRange <= 0f)
+		{
+			return false;
+		}
+
+		float currentDistance = Vector3.Distance(agent.transform.position, targetPosition);
+		float stagingRadius = Mathf.Max(
+			weaponRange + Mathf.Max(0f, outerFlankStagingMinExtraDistance),
+			weaponRange * Mathf.Max(1f, outerFlankStagingDistanceMultiplier),
+			currentDistance * Mathf.Clamp(outerFlankStagingCurrentDistanceFraction, 0.1f, 0.9f));
+		float activationDistance = stagingRadius + Mathf.Max(0f, outerFlankStagingActivationBuffer);
+		if (currentDistance <= activationDistance)
+		{
+			return false;
+		}
+
+		Vector3 rawPoint = targetPosition + GetSectorDirection(sectorIndex) * stagingRadius;
+		if (!TryResolveTacticalReachablePoint(agent, rawPoint, targetPosition, out Vector3 resolvedPoint, out bool pathTooCloseToTarget)
+			|| pathTooCloseToTarget)
+		{
+			return false;
+		}
+
+		float innerMaxDistance = Mathf.Max(1.1f, weaponRange * innerMaxDistanceMultiplier);
+		if (Vector3.Distance(resolvedPoint, targetPosition) <= innerMaxDistance + radialDestinationReachedDistance)
+		{
+			return false;
+		}
+
+		int resolvedSector = GetSectorIndex(targetPosition, resolvedPoint);
+		if (resolvedSector != sectorIndex)
+		{
+			return false;
+		}
+
+		if (TryGetSectorOwnerClaim(targetState, resolvedSector, out AngleClaim sectorOwner) && sectorOwner.AgentId != agentId)
+		{
+			return false;
+		}
+
+		float separationSqr = tacticalClaimedPositionSeparation * tacticalClaimedPositionSeparation;
+		if (GetNearestClaimedPositionDistanceSqr(targetState, agentId, resolvedPoint) < separationSqr)
+		{
+			return false;
+		}
+
+		stagingPoint = resolvedPoint;
 		return true;
 	}
 
@@ -2485,7 +2668,7 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 		return isPositiveDirection == searchPositiveDirectionFirst ? 1 : 0;
 	}
 
-	private void UpdateAngleClaim(Transform targetTransform, int agentId, int sectorIndex, Vector3 claimedPosition, Vector3 agentPosition, Vector3 targetPosition, AgentRuntimeState runtimeState)
+	private void UpdateAngleClaim(Transform targetTransform, int agentId, int sectorIndex, Vector3 claimedPosition, Vector3 agentPosition, Vector3 targetPosition, AgentRuntimeState runtimeState, RadialApproachPhase approachPhase = RadialApproachPhase.InnerAttack)
 	{
 		AngleClaim claim = SharedAngleClaims.GetOrCreateClaim(targetTransform, agentId);
 		if (claim == null)
@@ -2506,6 +2689,7 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 		claim.LastKnownAgentPosition = agentPosition;
 		claim.LastKnownTargetPosition = targetPosition;
 		claim.AgentBodyState = runtimeState.BodyState;
+		claim.ApproachPhase = approachPhase;
 		runtimeState.LastClaimedSectorIndex = sectorIndex;
 	}
 

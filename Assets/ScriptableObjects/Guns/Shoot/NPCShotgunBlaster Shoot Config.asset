@@ -18,7 +18,7 @@ MonoBehaviour:
     m_Bits: 4672
   Spread: {x: 0.45, y: 0.12, z: 0}
   npcAccuracy: 1
-  npcInnerConeAngle: 0.2
+  npcInnerConeAngle: 0.25
   npcInnerConeRadius: 0.15
   npcExcludedLowerArcDegrees: 0
   enableNpcLeadAim: 1

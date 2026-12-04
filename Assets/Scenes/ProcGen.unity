@@ -2172,6 +2172,8 @@ MonoBehaviour:
     Radius: 5
   - Center: {fileID: 1435033416}
     Radius: 5
+  - Center: {fileID: 1376055980}
+    Radius: 5
   positionsPerSpawnArea: 4
   minimumNavMeshEdgeClearance: 2
   minimumGroupAreaDistanceRatio: 0.65
@@ -2191,8 +2193,8 @@ MonoBehaviour:
   minTrickleInterval: 6
   maxTrickleInterval: 10
   corpseLifetime: 10
-  prewarmPoolSize: 10
-  allowPoolExpansion: 1
+  prewarmPoolSize: 12
+  allowPoolExpansion: 0
   navMeshSpawnSampleRadius: 2
   autoStart: 1
   clearResultsCanvas: {fileID: 1807442063}
@@ -12279,7 +12281,7 @@ Transform:
   m_GameObject: {fileID: 1376055979}
   serializedVersion: 2
   m_LocalRotation: {x: -0, y: -0, z: -0, w: 1}
-  m_LocalPosition: {x: 19.44, y: -2.365, z: 71.01}
+  m_LocalPosition: {x: -2.81, y: -2.365, z: 39.65}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -25873,6 +25875,30 @@ PrefabInstance:
       propertyPath: m_Camera
       value: 
       objectReference: {fileID: 1470853970}
+    - target: {fileID: 1461361571549731499, guid: 1210c9efc440ac648bcb3d4754b03a5f, type: 3}
+      propertyPath: m_Materials.Array.data[0]
+      value: 
+      objectReference: {fileID: 1262941525736491759, guid: fa2e28f918352fb42ada0fcc7aa7a3ca, type: 2}
+    - target: {fileID: 1768194740751917756, guid: 1210c9efc440ac648bcb3d4754b03a5f, type: 3}
+      propertyPath: m_Materials.Array.data[0]
+      value: 
+      objectReference: {fileID: 1262941525736491759, guid: fa2e28f918352fb42ada0fcc7aa7a3ca, type: 2}
+    - target: {fileID: 4451277072814992057, guid: 1210c9efc440ac648bcb3d4754b03a5f, type: 3}
+      propertyPath: m_sharedMaterial
+      value: 
+      objectReference: {fileID: 1262941525736491759, guid: fa2e28f918352fb42ada0fcc7aa7a3ca, type: 2}
+    - target: {fileID: 4451277072814992057, guid: 1210c9efc440ac648bcb3d4754b03a5f, type: 3}
+      propertyPath: m_hasFontAssetChanged
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 4582549498481074342, guid: 1210c9efc440ac648bcb3d4754b03a5f, type: 3}
+      propertyPath: m_sharedMaterial
+      value: 
+      objectReference: {fileID: 1262941525736491759, guid: fa2e28f918352fb42ada0fcc7aa7a3ca, type: 2}
+    - target: {fileID: 4582549498481074342, guid: 1210c9efc440ac648bcb3d4754b03a5f, type: 3}
+      propertyPath: m_hasFontAssetChanged
+      value: 0
+      objectReference: {fileID: 0}
     - target: {fileID: 7076823136547391856, guid: 1210c9efc440ac648bcb3d4754b03a5f, type: 3}
       propertyPath: m_Name
       value: Npc_total new (1)
@@ -25881,6 +25907,18 @@ PrefabInstance:
       propertyPath: m_IsActive
       value: 0
       objectReference: {fileID: 0}
+    - target: {fileID: 7293829109978949814, guid: 1210c9efc440ac648bcb3d4754b03a5f, type: 3}
+      propertyPath: m_sharedMaterial
+      value: 
+      objectReference: {fileID: 1262941525736491759, guid: fa2e28f918352fb42ada0fcc7aa7a3ca, type: 2}
+    - target: {fileID: 7293829109978949814, guid: 1210c9efc440ac648bcb3d4754b03a5f, type: 3}
+      propertyPath: m_hasFontAssetChanged
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 8776729784242753052, guid: 1210c9efc440ac648bcb3d4754b03a5f, type: 3}
+      propertyPath: m_Materials.Array.data[0]
+      value: 
+      objectReference: {fileID: 1262941525736491759, guid: fa2e28f918352fb42ada0fcc7aa7a3ca, type: 2}
     m_RemovedComponents: []
     m_RemovedGameObjects: []
     m_AddedGameObjects: []
