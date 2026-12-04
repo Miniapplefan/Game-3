@@ -38,6 +38,7 @@ namespace Game3.ProceduralEnvironment
 			sections.AddRange(lintels);
 			sections.Sort(CompareSections);
 			List<WallMeshOwner> owners = CollectOwners(sections);
+			WallPathPlanningResult pathResult = WallPathPlanner.Create(boundaries, lintels, parameters);
 
 			List<string> warnings = new List<string>();
 			snapshot.AddWarnings(layout.Grid.CellSize, warnings);
@@ -60,6 +61,17 @@ namespace Game3.ProceduralEnvironment
 			int meshCount = owners.Count + planeCount;
 			int totalVertices = sections.Count * 24 + planeCount * 4;
 			int totalTriangles = sections.Count * 12 + planeCount * 2;
+			if (snapshot.EnableWallSmoothing)
+			{
+				totalVertices = planeCount * 4;
+				totalTriangles = planeCount * 2;
+				for (int i = 0; i < pathResult.Paths.Count; i++)
+				{
+					WallPathSection path = pathResult.Paths[i];
+					totalVertices += path.SegmentCount * 16 + (path.IsClosed ? 0 : 8);
+					totalTriangles += path.SegmentCount * 8 + (path.IsClosed ? 0 : 4);
+				}
+			}
 			GrayboxGeometryReport report = new GrayboxGeometryReport(
 				layout.Grid.Width,
 				layout.Grid.Height,
@@ -77,10 +89,18 @@ namespace Game3.ProceduralEnvironment
 				totalVertices,
 				totalTriangles,
 				snapshot.GenerateColliders ? meshCount : 0,
+				pathResult.Paths.Count,
+				pathResult.CandidateCount,
+				pathResult.AcceptedCount,
+				pathResult.SmoothedSourceEdgeCount,
+				pathResult.DeviationRejectionCount,
+				pathResult.ClearanceRejectionCount,
+				pathResult.SelectionRejectionCount,
+				pathResult.OverlapRejectionCount,
 				invalidDoorways,
 				warnings);
 
-			return new GrayboxGeometryPlan(layout, parameters, boundaries, sections, owners, report);
+			return new GrayboxGeometryPlan(layout, parameters, boundaries, sections, pathResult.Paths, owners, report);
 		}
 
 		private static void ValidateSourceLayout(

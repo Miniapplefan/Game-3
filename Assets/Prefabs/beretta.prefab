@@ -5730,7 +5730,7 @@ CapsuleCollider:
   m_ProvidesContacts: 0
   m_Enabled: 1
   serializedVersion: 2
-  m_Radius: 0.03
-  m_Height: 0.33
+  m_Radius: 0.04
+  m_Height: 0.36
   m_Direction: 0
   m_Center: {x: 0.1, y: -0.00018396284, z: 0.022708934}

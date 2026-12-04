@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Serialization;
 
 namespace Game3.ProceduralEnvironment
 {
@@ -31,8 +32,16 @@ namespace Game3.ProceduralEnvironment
 		[SerializeField, Tooltip("Show generated floor, ceiling, and wall renderers without disabling their colliders.")]
 		private bool geometryVisible = true;
 
-		[SerializeField, Tooltip("Optional shared material. A neutral Standard material is generated when this is unassigned.")]
-		private Material grayboxMaterial;
+		[Header("Visual Materials")]
+		[SerializeField, Tooltip("Optional material for the generated floor. When unassigned, the wall material is reused before falling back to neutral gray.")]
+		private Material floorGrayboxMaterial;
+
+		[FormerlySerializedAs("grayboxMaterial")]
+		[SerializeField, Tooltip("Optional material for all generated wall groups. A neutral Standard material is used when unassigned.")]
+		private Material wallGrayboxMaterial;
+
+		[SerializeField, Tooltip("Optional material for the generated ceiling. When unassigned, the wall material is reused before falling back to neutral gray.")]
+		private Material ceilingGrayboxMaterial;
 
 		[Header("Physics Materials")]
 		[SerializeField, Tooltip("Optional physics material applied to the generated floor collider.")]
@@ -57,6 +66,40 @@ namespace Game3.ProceduralEnvironment
 		[SerializeField, Tooltip("Draw stable room-colored wire bounds for merged wall ownership groups.")]
 		private bool showWallOwnershipGizmos;
 
+		[Header("Wall Smoothing")]
+		[SerializeField, Tooltip("Replace selected grid staircases with straight diagonal wall paths.")]
+		private bool enableWallSmoothing;
+
+		[SerializeField, Range(0f, 1f), Tooltip("Deterministic probability that an otherwise valid staircase is smoothed.")]
+		private float smoothingProbability = 0.35f;
+
+		[SerializeField, Tooltip("Seed used only for deterministic wall-smoothing selection.")]
+		private int smoothingSeed = 12345;
+
+		[SerializeField, Min(2), Tooltip("Minimum endpoint distance of a smoothing candidate, measured in cells.")]
+		private int minimumStairSpanCells = 4;
+
+		[SerializeField, Min(2), Tooltip("Minimum number of alternating horizontal and vertical legs required for a smoothing candidate. Use 3 for single doglegs; 2 also allows ordinary L-corners.")]
+		private int minimumStairLegCount = 4;
+
+		[SerializeField, Min(1), Tooltip("Maximum length of one horizontal or vertical leg inside a staircase candidate, measured in cells.")]
+		private int maximumStairLegCells = 2;
+
+		[SerializeField, Min(0f), Tooltip("Maximum perpendicular distance between a source staircase vertex and its replacement segment, measured in cells.")]
+		private float maximumSmoothingDeviationCells = 0.75f;
+
+		[SerializeField, Min(0), Tooltip("Number of straight solid wall edges retained beside path endpoints, including doorway shoulders.")]
+		private int doorwayKeepoutCells = 1;
+
+		[SerializeField, Range(0f, 45f), Tooltip("Smallest accepted diagonal angle relative to either grid axis.")]
+		private float minimumDiagonalAngle = 15f;
+
+		[SerializeField, Min(0f), Tooltip("Minimum centerline clearance from a proposed diagonal to unrelated walls, measured in cells.")]
+		private float minimumWallClearanceCells = 1f;
+
+		[SerializeField, Tooltip("Draw original wall edges in gray and accepted diagonal spans in cyan.")]
+		private bool showWallSmoothingGizmos;
+
 		public float WallHeight { get => wallHeight; set => wallHeight = value; }
 		public float WallThickness { get => wallThickness; set => wallThickness = value; }
 		public float DoorwayHeight { get => doorwayHeight; set => doorwayHeight = value; }
@@ -66,7 +109,19 @@ namespace Game3.ProceduralEnvironment
 		public bool CeilingVisible { get => ceilingVisible; set => ceilingVisible = value; }
 		public bool GenerateColliders { get => generateColliders; set => generateColliders = value; }
 		public bool GeometryVisible { get => geometryVisible; set => geometryVisible = value; }
-		public Material GrayboxMaterial { get => grayboxMaterial; set => grayboxMaterial = value; }
+		public Material FloorGrayboxMaterial { get => floorGrayboxMaterial != null ? floorGrayboxMaterial : wallGrayboxMaterial; set => floorGrayboxMaterial = value; }
+		public Material WallGrayboxMaterial { get => wallGrayboxMaterial; set => wallGrayboxMaterial = value; }
+		public Material CeilingGrayboxMaterial { get => ceilingGrayboxMaterial != null ? ceilingGrayboxMaterial : wallGrayboxMaterial; set => ceilingGrayboxMaterial = value; }
+		public Material GrayboxMaterial
+		{
+			get => wallGrayboxMaterial;
+			set
+			{
+				floorGrayboxMaterial = value;
+				wallGrayboxMaterial = value;
+				ceilingGrayboxMaterial = value;
+			}
+		}
 		public PhysicMaterial FloorPhysicsMaterial { get => floorPhysicsMaterial; set => floorPhysicsMaterial = value; }
 		public PhysicMaterial WallPhysicsMaterial { get => wallPhysicsMaterial; set => wallPhysicsMaterial = value; }
 		public PhysicMaterial CeilingPhysicsMaterial { get => ceilingPhysicsMaterial; set => ceilingPhysicsMaterial = value; }
@@ -74,6 +129,17 @@ namespace Game3.ProceduralEnvironment
 		public int WallLayer { get => wallLayer; set => wallLayer = value; }
 		public int CeilingLayer { get => ceilingLayer; set => ceilingLayer = value; }
 		public bool ShowWallOwnershipGizmos { get => showWallOwnershipGizmos; set => showWallOwnershipGizmos = value; }
+		public bool EnableWallSmoothing { get => enableWallSmoothing; set => enableWallSmoothing = value; }
+		public float SmoothingProbability { get => smoothingProbability; set => smoothingProbability = value; }
+		public int SmoothingSeed { get => smoothingSeed; set => smoothingSeed = value; }
+		public int MinimumStairSpanCells { get => minimumStairSpanCells; set => minimumStairSpanCells = value; }
+		public int MinimumStairLegCount { get => minimumStairLegCount; set => minimumStairLegCount = value; }
+		public int MaximumStairLegCells { get => maximumStairLegCells; set => maximumStairLegCells = value; }
+		public float MaximumSmoothingDeviationCells { get => maximumSmoothingDeviationCells; set => maximumSmoothingDeviationCells = value; }
+		public int DoorwayKeepoutCells { get => doorwayKeepoutCells; set => doorwayKeepoutCells = value; }
+		public float MinimumDiagonalAngle { get => minimumDiagonalAngle; set => minimumDiagonalAngle = value; }
+		public float MinimumWallClearanceCells { get => minimumWallClearanceCells; set => minimumWallClearanceCells = value; }
+		public bool ShowWallSmoothingGizmos { get => showWallSmoothingGizmos; set => showWallSmoothingGizmos = value; }
 
 		public void Validate(float cellSize)
 		{
@@ -89,6 +155,22 @@ namespace Game3.ProceduralEnvironment
 				throw new ArgumentException("Doorway height must be lower than wall height.");
 			if (!IsFinite(floorElevation))
 				throw new ArgumentOutOfRangeException(nameof(FloorElevation), floorElevation, "Floor elevation must be finite.");
+			if (!IsFinite(smoothingProbability) || smoothingProbability < 0f || smoothingProbability > 1f)
+				throw new ArgumentOutOfRangeException(nameof(SmoothingProbability), smoothingProbability, "Smoothing probability must be between zero and one.");
+			if (minimumStairSpanCells < 2)
+				throw new ArgumentOutOfRangeException(nameof(MinimumStairSpanCells), minimumStairSpanCells, "Minimum staircase span must be at least two cells.");
+			if (minimumStairLegCount < 2)
+				throw new ArgumentOutOfRangeException(nameof(MinimumStairLegCount), minimumStairLegCount, "Minimum staircase leg count must be at least two.");
+			if (maximumStairLegCells < 1)
+				throw new ArgumentOutOfRangeException(nameof(MaximumStairLegCells), maximumStairLegCells, "Maximum staircase leg length must be at least one cell.");
+			if (!IsFinite(maximumSmoothingDeviationCells) || maximumSmoothingDeviationCells < 0f)
+				throw new ArgumentOutOfRangeException(nameof(MaximumSmoothingDeviationCells), maximumSmoothingDeviationCells, "Maximum smoothing deviation cannot be negative.");
+			if (doorwayKeepoutCells < 0)
+				throw new ArgumentOutOfRangeException(nameof(DoorwayKeepoutCells), doorwayKeepoutCells, "Doorway keepout cannot be negative.");
+			if (!IsFinite(minimumDiagonalAngle) || minimumDiagonalAngle < 0f || minimumDiagonalAngle > 45f)
+				throw new ArgumentOutOfRangeException(nameof(MinimumDiagonalAngle), minimumDiagonalAngle, "Minimum diagonal angle must be between zero and 45 degrees.");
+			if (!IsFinite(minimumWallClearanceCells) || minimumWallClearanceCells < 0f)
+				throw new ArgumentOutOfRangeException(nameof(MinimumWallClearanceCells), minimumWallClearanceCells, "Minimum wall clearance cannot be negative.");
 			ValidateLayer(floorLayer, nameof(FloorLayer));
 			ValidateLayer(wallLayer, nameof(WallLayer));
 			ValidateLayer(ceilingLayer, nameof(CeilingLayer));
@@ -106,14 +188,27 @@ namespace Game3.ProceduralEnvironment
 				ceilingVisible = ceilingVisible,
 				generateColliders = generateColliders,
 				geometryVisible = geometryVisible,
-				grayboxMaterial = grayboxMaterial,
+				floorGrayboxMaterial = floorGrayboxMaterial,
+				wallGrayboxMaterial = wallGrayboxMaterial,
+				ceilingGrayboxMaterial = ceilingGrayboxMaterial,
 				floorPhysicsMaterial = floorPhysicsMaterial,
 				wallPhysicsMaterial = wallPhysicsMaterial,
 				ceilingPhysicsMaterial = ceilingPhysicsMaterial,
 				floorLayer = floorLayer,
 				wallLayer = wallLayer,
 				ceilingLayer = ceilingLayer,
-				showWallOwnershipGizmos = showWallOwnershipGizmos
+				showWallOwnershipGizmos = showWallOwnershipGizmos,
+				enableWallSmoothing = enableWallSmoothing,
+				smoothingProbability = smoothingProbability,
+				smoothingSeed = smoothingSeed,
+				minimumStairSpanCells = minimumStairSpanCells,
+				minimumStairLegCount = minimumStairLegCount,
+				maximumStairLegCells = maximumStairLegCells,
+				maximumSmoothingDeviationCells = maximumSmoothingDeviationCells,
+				doorwayKeepoutCells = doorwayKeepoutCells,
+				minimumDiagonalAngle = minimumDiagonalAngle,
+				minimumWallClearanceCells = minimumWallClearanceCells,
+				showWallSmoothingGizmos = showWallSmoothingGizmos
 			};
 		}
 

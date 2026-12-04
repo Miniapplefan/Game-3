@@ -157,6 +157,9 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 	private Rigidbody[] cachedDeathRigidbodies;
 	private ConfigurableJoint[] cachedDeathJoints;
 	private Coroutine corpseFreezeCoroutine;
+	private CapsuleCollider mainCapsuleCollider;
+	private LayerMask mainCapsuleAliveExcludeLayers;
+	private bool hasMainCapsuleAliveExcludeLayers;
 
 	[Header("AI Corpse Physics")]
 	[SerializeField, Min(0f), Tooltip("Seconds after AI death before corpse rigidbodies begin using interpolation. Interpolation is skipped when this is greater than or equal to the corpse freeze delay.")]
@@ -436,6 +439,7 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 		SubscribeSystemEvents();
 		bodyState.Init(systemControllers, heatContainer, this);
 		rb = GetComponent<Rigidbody>();
+		ResolveMainCapsuleCollider();
 		ResolveActiveRagdollController();
 		bodyColliders = GetComponentsInChildren<Collider>();
 		bodyColliderSet = new HashSet<Collider>(bodyColliders);
@@ -533,6 +537,12 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 	{
 		enabled = true;
 		isDead = false;
+		ResolveMainCapsuleCollider();
+		if (mainCapsuleCollider != null)
+		{
+			mainCapsuleCollider.enabled = true;
+			mainCapsuleCollider.excludeLayers = mainCapsuleAliveExcludeLayers;
+		}
 		if (bodyState != null)
 		{
 			bodyState.isDead = false;
@@ -929,6 +939,13 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 
 		if (isAI)
 		{
+			ResolveMainCapsuleCollider();
+			if (mainCapsuleCollider != null)
+			{
+				mainCapsuleCollider.excludeLayers = mainCapsuleAliveExcludeLayers
+					| LayerMask.GetMask("Ragdoll", "MainCapsule", "Player");
+			}
+
 			if (proceduralAnimation != null)
 			{
 				proceduralAnimation.enabled = false;
@@ -1077,6 +1094,20 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 		if (cachedDeathJoints == null || cachedDeathJoints.Length == 0)
 		{
 			cachedDeathJoints = GetComponentsInChildren<ConfigurableJoint>();
+		}
+	}
+
+	private void ResolveMainCapsuleCollider()
+	{
+		if (mainCapsuleCollider == null)
+		{
+			mainCapsuleCollider = GetComponent<CapsuleCollider>();
+		}
+
+		if (mainCapsuleCollider != null && !hasMainCapsuleAliveExcludeLayers)
+		{
+			mainCapsuleAliveExcludeLayers = mainCapsuleCollider.excludeLayers;
+			hasMainCapsuleAliveExcludeLayers = true;
 		}
 	}
 

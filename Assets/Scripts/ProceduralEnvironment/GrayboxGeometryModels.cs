@@ -36,13 +36,26 @@ namespace Game3.ProceduralEnvironment
 		public bool CeilingVisible { get; }
 		public bool GenerateColliders { get; }
 		public bool GeometryVisible { get; }
-		public Material GrayboxMaterial { get; }
+		public Material FloorGrayboxMaterial { get; }
+		public Material WallGrayboxMaterial { get; }
+		public Material CeilingGrayboxMaterial { get; }
+		public Material GrayboxMaterial => WallGrayboxMaterial;
 		public PhysicMaterial FloorPhysicsMaterial { get; }
 		public PhysicMaterial WallPhysicsMaterial { get; }
 		public PhysicMaterial CeilingPhysicsMaterial { get; }
 		public int FloorLayer { get; }
 		public int WallLayer { get; }
 		public int CeilingLayer { get; }
+		public bool EnableWallSmoothing { get; }
+		public float SmoothingProbability { get; }
+		public int SmoothingSeed { get; }
+		public int MinimumStairSpanCells { get; }
+		public int MinimumStairLegCount { get; }
+		public int MaximumStairLegCells { get; }
+		public float MaximumSmoothingDeviationCells { get; }
+		public int DoorwayKeepoutCells { get; }
+		public float MinimumDiagonalAngle { get; }
+		public float MinimumWallClearanceCells { get; }
 
 		internal GrayboxGeometryParameters(GrayboxGeometrySettings settings)
 		{
@@ -55,13 +68,25 @@ namespace Game3.ProceduralEnvironment
 			CeilingVisible = settings.CeilingVisible;
 			GenerateColliders = settings.GenerateColliders;
 			GeometryVisible = settings.GeometryVisible;
-			GrayboxMaterial = settings.GrayboxMaterial;
+			FloorGrayboxMaterial = settings.FloorGrayboxMaterial;
+			WallGrayboxMaterial = settings.WallGrayboxMaterial;
+			CeilingGrayboxMaterial = settings.CeilingGrayboxMaterial;
 			FloorPhysicsMaterial = settings.FloorPhysicsMaterial;
 			WallPhysicsMaterial = settings.WallPhysicsMaterial;
 			CeilingPhysicsMaterial = settings.CeilingPhysicsMaterial;
 			FloorLayer = settings.FloorLayer;
 			WallLayer = settings.WallLayer;
 			CeilingLayer = settings.CeilingLayer;
+			EnableWallSmoothing = settings.EnableWallSmoothing;
+			SmoothingProbability = settings.SmoothingProbability;
+			SmoothingSeed = settings.SmoothingSeed;
+			MinimumStairSpanCells = settings.MinimumStairSpanCells;
+			MinimumStairLegCount = settings.MinimumStairLegCount;
+			MaximumStairLegCells = settings.MaximumStairLegCells;
+			MaximumSmoothingDeviationCells = settings.MaximumSmoothingDeviationCells;
+			DoorwayKeepoutCells = settings.DoorwayKeepoutCells;
+			MinimumDiagonalAngle = settings.MinimumDiagonalAngle;
+			MinimumWallClearanceCells = settings.MinimumWallClearanceCells;
 		}
 	}
 
@@ -152,6 +177,48 @@ namespace Game3.ProceduralEnvironment
 		}
 	}
 
+	public sealed class WallPathSection
+	{
+		private readonly ReadOnlyCollection<Vector2> points;
+		private readonly ReadOnlyCollection<GridEdge> sourceEdges;
+
+		public IReadOnlyList<Vector2> Points => points;
+		public IReadOnlyList<GridEdge> SourceEdges => sourceEdges;
+		public GrayboxBoundarySpace FirstSpace { get; }
+		public GrayboxBoundarySpace SecondSpace { get; }
+		public WallMeshOwner Owner { get; }
+		public WallSectionKind Kind { get; }
+		public int DoorwayId { get; }
+		public bool IsClosed { get; }
+		public bool IsSmoothed { get; }
+		public bool IsLintel => Kind == WallSectionKind.Lintel;
+		public int SegmentCount => IsClosed ? points.Count : Math.Max(0, points.Count - 1);
+
+		internal WallPathSection(
+			IList<Vector2> points,
+			IList<GridEdge> sourceEdges,
+			GrayboxBoundarySpace firstSpace,
+			GrayboxBoundarySpace secondSpace,
+			WallMeshOwner owner,
+			WallSectionKind kind,
+			int doorwayId,
+			bool isClosed,
+			bool isSmoothed)
+		{
+			if (points == null) throw new ArgumentNullException(nameof(points));
+			if (points.Count < 2) throw new ArgumentException("Wall paths require at least two points.", nameof(points));
+			this.points = new List<Vector2>(points).AsReadOnly();
+			this.sourceEdges = new List<GridEdge>(sourceEdges ?? throw new ArgumentNullException(nameof(sourceEdges))).AsReadOnly();
+			FirstSpace = firstSpace;
+			SecondSpace = secondSpace;
+			Owner = owner;
+			Kind = kind;
+			DoorwayId = doorwayId;
+			IsClosed = isClosed;
+			IsSmoothed = isSmoothed;
+		}
+	}
+
 	public sealed class InvalidDoorwayReference
 	{
 		private readonly ReadOnlyCollection<GridEdge> edges;
@@ -189,6 +256,14 @@ namespace Game3.ProceduralEnvironment
 		public int TotalVertices { get; }
 		public int TotalTriangles { get; }
 		public int ColliderCount { get; }
+		public int WallPathCount { get; }
+		public int SmoothingCandidateCount { get; }
+		public int SmoothedSpanCount { get; }
+		public int SmoothedSourceEdgeCount { get; }
+		public int SmoothingDeviationRejectionCount { get; }
+		public int SmoothingClearanceRejectionCount { get; }
+		public int SmoothingSelectionRejectionCount { get; }
+		public int SmoothingOverlapRejectionCount { get; }
 		public IReadOnlyList<InvalidDoorwayReference> InvalidDoorways => invalidDoorways;
 		public IReadOnlyList<string> Warnings => warnings;
 		public bool HasWarnings => warnings.Count > 0 || invalidDoorways.Count > 0;
@@ -210,6 +285,14 @@ namespace Game3.ProceduralEnvironment
 			int totalVertices,
 			int totalTriangles,
 			int colliderCount,
+			int wallPathCount,
+			int smoothingCandidateCount,
+			int smoothedSpanCount,
+			int smoothedSourceEdgeCount,
+			int smoothingDeviationRejectionCount,
+			int smoothingClearanceRejectionCount,
+			int smoothingSelectionRejectionCount,
+			int smoothingOverlapRejectionCount,
 			IList<InvalidDoorwayReference> invalidDoorways,
 			IList<string> warnings)
 		{
@@ -229,6 +312,14 @@ namespace Game3.ProceduralEnvironment
 			TotalVertices = totalVertices;
 			TotalTriangles = totalTriangles;
 			ColliderCount = colliderCount;
+			WallPathCount = wallPathCount;
+			SmoothingCandidateCount = smoothingCandidateCount;
+			SmoothedSpanCount = smoothedSpanCount;
+			SmoothedSourceEdgeCount = smoothedSourceEdgeCount;
+			SmoothingDeviationRejectionCount = smoothingDeviationRejectionCount;
+			SmoothingClearanceRejectionCount = smoothingClearanceRejectionCount;
+			SmoothingSelectionRejectionCount = smoothingSelectionRejectionCount;
+			SmoothingOverlapRejectionCount = smoothingOverlapRejectionCount;
 			this.invalidDoorways = new List<InvalidDoorwayReference>(invalidDoorways).AsReadOnly();
 			this.warnings = new List<string>(warnings).AsReadOnly();
 		}
@@ -238,6 +329,7 @@ namespace Game3.ProceduralEnvironment
 	{
 		private readonly ReadOnlyCollection<WallBoundaryEdge> boundaries;
 		private readonly ReadOnlyCollection<MergedWallSection> sections;
+		private readonly ReadOnlyCollection<WallPathSection> wallPaths;
 		private readonly ReadOnlyCollection<WallMeshOwner> wallOwners;
 
 		public DoorwayLayout SourceLayout { get; }
@@ -245,6 +337,7 @@ namespace Game3.ProceduralEnvironment
 		public GrayboxGeometryParameters Settings { get; }
 		public IReadOnlyList<WallBoundaryEdge> Boundaries => boundaries;
 		public IReadOnlyList<MergedWallSection> Sections => sections;
+		public IReadOnlyList<WallPathSection> WallPaths => wallPaths;
 		public IReadOnlyList<WallMeshOwner> WallOwners => wallOwners;
 		public GrayboxGeometryReport Report { get; }
 
@@ -253,6 +346,7 @@ namespace Game3.ProceduralEnvironment
 			GrayboxGeometryParameters settings,
 			IList<WallBoundaryEdge> boundaries,
 			IList<MergedWallSection> sections,
+			IList<WallPathSection> wallPaths,
 			IList<WallMeshOwner> wallOwners,
 			GrayboxGeometryReport report)
 		{
@@ -260,6 +354,7 @@ namespace Game3.ProceduralEnvironment
 			Settings = settings ?? throw new ArgumentNullException(nameof(settings));
 			this.boundaries = new List<WallBoundaryEdge>(boundaries).AsReadOnly();
 			this.sections = new List<MergedWallSection>(sections).AsReadOnly();
+			this.wallPaths = new List<WallPathSection>(wallPaths).AsReadOnly();
 			this.wallOwners = new List<WallMeshOwner>(wallOwners).AsReadOnly();
 			Report = report ?? throw new ArgumentNullException(nameof(report));
 		}
