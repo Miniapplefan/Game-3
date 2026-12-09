@@ -194,6 +194,8 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 	[Header("Aim Start Hold")]
 	public float aimStartHoldDuration = 0.05f;
 	[SerializeField] private float breakoutAimYawOffset = 45f;
+	[SerializeField, Range(0f, 180f), Tooltip("A fresh breakout from centered aim is ignored unless its horizontal yaw exceeds this angle.")]
+	private float minimumBreakoutYawDegrees = 20f;
 	[SerializeField] private bool breakoutAimAssistEnabled = true;
 	[SerializeField, Tooltip("Layer containing exactly one dedicated aim-assist target collider per enemy.")]
 	private LayerMask breakoutAimAssistLayerMask = 1 << 14;
@@ -1459,8 +1461,53 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 		FocusLeftArm();
 	}
 
+	private bool PrepareFreshCenteredBreakout(
+		bool useLeft,
+		bool armWasStarted,
+		bool hasStoredRelativeAim,
+		out bool hasPreparedCandidate,
+		out Vector3 preparedAimPoint,
+		out bool foundAimAssistTarget,
+		out bool usedAimAssist)
+	{
+		hasPreparedCandidate = IsPlayerCenteredAim()
+			&& !armWasStarted
+			&& !hasStoredRelativeAim;
+		preparedAimPoint = Vector3.zero;
+		foundAimAssistTarget = false;
+		usedAimAssist = false;
+		if (!hasPreparedCandidate)
+		{
+			return true;
+		}
+
+		preparedAimPoint = GetBreakoutStartAimPoint(
+			useLeft,
+			out foundAimAssistTarget,
+			out usedAimAssist,
+			out float yawOffset,
+			true);
+		return ExceedsMinimumBreakoutYaw(yawOffset);
+	}
+
 	private void FocusRightArm()
 	{
+		if (!PrepareFreshCenteredBreakout(
+			false,
+			startedAimingRight,
+			hasStoredRelativeAimRight,
+			out bool hasPreparedFreshBreakout,
+			out Vector3 preparedFreshAimPoint,
+			out bool preparedFreshFoundAimAssistTarget,
+			out bool preparedFreshUsedAimAssist))
+		{
+			if (preparedFreshFoundAimAssistTarget)
+			{
+				TryTriggerBulletTimeImmediately();
+			}
+			return;
+		}
+
 		CancelBreakoutAimAssistTravel(true);
 		CancelBreakoutAimAssistTravel(false);
 		bool switchingFromBrokenOutLeft = isAimingLeft && startedAimingRight;
@@ -1489,7 +1536,22 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 		if (!wasBrokenOut && !hasStoredRelativeAimRight)
 		{
 			forceAimToTorsoRight = true;
-			aimStartHoldPointRight = GetBreakoutStartAimPoint(false, out bool foundBreakoutAimAssistTarget, out bool usedBreakoutAimAssist);
+			bool foundBreakoutAimAssistTarget;
+			bool usedBreakoutAimAssist;
+			if (hasPreparedFreshBreakout)
+			{
+				aimStartHoldPointRight = preparedFreshAimPoint;
+				foundBreakoutAimAssistTarget = preparedFreshFoundAimAssistTarget;
+				usedBreakoutAimAssist = preparedFreshUsedAimAssist;
+			}
+			else
+			{
+				aimStartHoldPointRight = GetBreakoutStartAimPoint(
+					false,
+					out foundBreakoutAimAssistTarget,
+					out usedBreakoutAimAssist,
+					out float unusedYawOffset);
+			}
 			shouldTriggerBulletTime = foundBreakoutAimAssistTarget;
 			BeginAimStartHold(false, aimStartHoldPointRight, usedBreakoutAimAssist);
 		}
@@ -1528,6 +1590,22 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 
 	private void FocusLeftArm()
 	{
+		if (!PrepareFreshCenteredBreakout(
+			true,
+			startedAimingLeft,
+			hasStoredRelativeAimLeft,
+			out bool hasPreparedFreshBreakout,
+			out Vector3 preparedFreshAimPoint,
+			out bool preparedFreshFoundAimAssistTarget,
+			out bool preparedFreshUsedAimAssist))
+		{
+			if (preparedFreshFoundAimAssistTarget)
+			{
+				TryTriggerBulletTimeImmediately();
+			}
+			return;
+		}
+
 		CancelBreakoutAimAssistTravel(false);
 		CancelBreakoutAimAssistTravel(true);
 		bool switchingFromBrokenOutRight = isAimingRight && startedAimingLeft;
@@ -1556,7 +1634,22 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 		if (!wasBrokenOut && !hasStoredRelativeAimLeft)
 		{
 			forceAimToTorsoLeft = true;
-			aimStartHoldPointLeft = GetBreakoutStartAimPoint(true, out bool foundBreakoutAimAssistTarget, out bool usedBreakoutAimAssist);
+			bool foundBreakoutAimAssistTarget;
+			bool usedBreakoutAimAssist;
+			if (hasPreparedFreshBreakout)
+			{
+				aimStartHoldPointLeft = preparedFreshAimPoint;
+				foundBreakoutAimAssistTarget = preparedFreshFoundAimAssistTarget;
+				usedBreakoutAimAssist = preparedFreshUsedAimAssist;
+			}
+			else
+			{
+				aimStartHoldPointLeft = GetBreakoutStartAimPoint(
+					true,
+					out foundBreakoutAimAssistTarget,
+					out usedBreakoutAimAssist,
+					out float unusedYawOffset);
+			}
 			if (!usedBreakoutAimAssist && headObjectL != null && headObjectTransformCache != null)
 			{
 				headObjectL.transform.SetPositionAndRotation(
@@ -4027,7 +4120,12 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 		return headObjectTransformCache.position + (combinedRot * Vector3.forward) * 20f;
 	}
 
-	private Vector3 GetBreakoutStartAimPoint(bool useLeft, out bool foundAimAssistTarget, out bool usedAimAssist)
+	private Vector3 GetBreakoutStartAimPoint(
+		bool useLeft,
+		out bool foundAimAssistTarget,
+		out bool usedAimAssist,
+		out float yawOffset,
+		bool allowNeutralCrossSide = false)
 	{
 		float sideSign = useLeft ? -1f : 1f;
 		Quaternion baseTorsoYaw = GetBreakoutAimAssistYawRotation();
@@ -4036,9 +4134,16 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 			baseTorsoYaw,
 			out float assistedYawOffset,
 			out foundAimAssistTarget,
-			out int unusedVisibleTargetCount);
-		float yawOffset = usedAimAssist ? assistedYawOffset : sideSign * breakoutAimYawOffset;
+			out int unusedVisibleTargetCount,
+			allowNeutralCrossSide);
+		yawOffset = usedAimAssist ? assistedYawOffset : sideSign * breakoutAimYawOffset;
 		return GetBreakoutStartAimPointFromYawOffset(yawOffset, usedAimAssist);
+	}
+
+	private bool ExceedsMinimumBreakoutYaw(float yawOffset)
+	{
+		float minimumYaw = Mathf.Clamp(minimumBreakoutYawDegrees, 0f, 180f);
+		return Mathf.Abs(yawOffset) > minimumYaw;
 	}
 
 	private Vector3 GetBreakoutStartAimPointFromYawOffset(float yawOffset, bool resolveWithAimRaycast = false)
@@ -4060,7 +4165,11 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 
 	private bool TryGetAssistedBreakoutStartAimPoint(bool useLeft, out Vector3 aimPoint, out bool foundAimAssistTarget)
 	{
-		aimPoint = GetBreakoutStartAimPoint(useLeft, out foundAimAssistTarget, out bool usedAimAssist);
+		aimPoint = GetBreakoutStartAimPoint(
+			useLeft,
+			out foundAimAssistTarget,
+			out bool usedAimAssist,
+			out float unusedYawOffset);
 		return usedAimAssist;
 	}
 
@@ -4141,7 +4250,7 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 			return false;
 		}
 
-		if (!TryGetBreakoutRetriggerAimAssistBox(torsoYaw, out Vector3 boxCenter, out Vector3 halfExtents))
+		if (!TryGetCombinedBreakoutAimAssistBox(torsoYaw, out Vector3 boxCenter, out Vector3 halfExtents))
 		{
 			return false;
 		}
@@ -4268,7 +4377,8 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 		Quaternion torsoYaw,
 		out float yawOffset,
 		out bool foundVisibleTarget,
-		out int visibleTargetCount)
+		out int visibleTargetCount,
+		bool allowNeutralCrossSide = false)
 	{
 		yawOffset = 0f;
 		foundVisibleTarget = false;
@@ -4278,7 +4388,12 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 			return false;
 		}
 
-		if (!TryGetBreakoutAimAssistBox(useLeft, torsoYaw, out Vector3 boxCenter, out Vector3 halfExtents))
+		Vector3 boxCenter;
+		Vector3 halfExtents;
+		bool hasAimAssistBox = allowNeutralCrossSide
+			? TryGetCombinedBreakoutAimAssistBox(torsoYaw, out boxCenter, out halfExtents)
+			: TryGetBreakoutAimAssistBox(useLeft, torsoYaw, out boxCenter, out halfExtents);
+		if (!hasAimAssistBox)
 		{
 			return false;
 		}
@@ -4313,9 +4428,9 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 			}
 
 			Vector3 localTargetDirection = Quaternion.Inverse(torsoYaw) * direction;
+			float targetYawOffset = Mathf.Atan2(localTargetDirection.x, localTargetDirection.z) * Mathf.Rad2Deg;
 			if (!IsWithinBreakoutAimAssistMaxTorsoAngle(localTargetDirection)
-				|| (useLeft && localTargetDirection.x >= -0.01f)
-				|| (!useLeft && localTargetDirection.x <= 0.01f))
+				|| !IsBreakoutAimAssistYawEligibleForSide(targetYawOffset, useLeft, allowNeutralCrossSide))
 			{
 				continue;
 			}
@@ -4350,12 +4465,29 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 		}
 
 		yawOffset = Mathf.Atan2(localDirection.x, localDirection.z) * Mathf.Rad2Deg;
-		if ((useLeft && yawOffset >= -0.01f) || (!useLeft && yawOffset <= 0.01f))
+		if (!IsBreakoutAimAssistYawEligibleForSide(yawOffset, useLeft, allowNeutralCrossSide))
 		{
 			return false;
 		}
 
 		return true;
+	}
+
+	private bool IsBreakoutAimAssistYawEligibleForSide(
+		float yawOffset,
+		bool useLeft,
+		bool allowNeutralCrossSide)
+	{
+		float minimumYaw = Mathf.Clamp(minimumBreakoutYawDegrees, 0f, 180f);
+		if (allowNeutralCrossSide && Mathf.Abs(yawOffset) <= minimumYaw)
+		{
+			return true;
+		}
+
+		const float centerTolerance = 0.01f;
+		return useLeft
+			? yawOffset <= centerTolerance
+			: yawOffset >= -centerTolerance;
 	}
 
 	private bool TryGetBreakoutAimAssistBox(
@@ -4378,7 +4510,7 @@ public class BodyController : MonoBehaviour, IEnemyPoolResettable
 		return halfExtents.x > 0f && halfExtents.y > 0f && halfExtents.z > 0f;
 	}
 
-	private bool TryGetBreakoutRetriggerAimAssistBox(
+	private bool TryGetCombinedBreakoutAimAssistBox(
 		Quaternion yawRotation,
 		out Vector3 boxCenter,
 		out Vector3 halfExtents)

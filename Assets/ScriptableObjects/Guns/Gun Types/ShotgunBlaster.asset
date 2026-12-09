@@ -14,7 +14,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   type: 3
   GunName: Shotgun Blaster
-  ModelPrefab: {fileID: 7598915565659394106, guid: 7b4dc96b410e845d28d56911a9471d51, type: 3}
+  ModelPrefab: {fileID: 5059835628862336335, guid: dd132337a5056c24991c7da13f4df8f3, type: 3}
   SpawnPoint: {x: 0, y: 0, z: 0}
   SpawnRotation: {x: 0, y: 0, z: 0}
   isNPCWeapon: 0

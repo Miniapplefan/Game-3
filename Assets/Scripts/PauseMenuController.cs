@@ -304,7 +304,7 @@ public class PauseMenuController : MonoBehaviour
 
     public void LoadRoomTest()
     {
-        LoadScene("RoomTest1");
+        LoadScene("ProcGen");
     }
 
     private void LoadScene(string sceneName)

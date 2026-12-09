@@ -2154,7 +2154,7 @@ MonoBehaviour:
   - {fileID: 1435033416}
   - {fileID: 1312817423}
   - {fileID: 757896835}
-  useGroupMode: 1
+  useGroupMode: 0
   spawnAreas:
   - Center: {fileID: 1495131994}
     Radius: 5
@@ -2181,6 +2181,33 @@ MonoBehaviour:
   samplingAttemptsPerPosition: 25
   sequentialSpawnDelay: 0.5
   groupModePlayer: {fileID: 0}
+  useDistributedEncounterMode: 1
+  encounterBoundsReference: {fileID: 229631145}
+  encounterBoundsSize: {x: 40, y: 40}
+  encounterPlacementSeed: 12345
+  encounterTriggerCount: 10
+  minimumEncounterTriggerSpacing: 15
+  encounterTriggerWidth: 12
+  encounterTriggerDepth: 12
+  encounterTriggerHeight: 2.5
+  enemiesPerEncounterTrigger: 8
+  minimumEncounterSpawnDelay: 0.3
+  maximumEncounterSpawnDelay: 0.8
+  minimumEncounterSpawnDistance: 10
+  maximumEncounterSpawnDistance: 15
+  encounterSpawnCandidateAttempts: 500
+  encounterSpawnSearchPasses: 10
+  encounterFailedSearchRetryDelay: 0.1
+  encounterSpawnBlockingMask:
+    serializedVersion: 2
+    m_Bits: 512
+  encounterVisibilityOcclusionMask:
+    serializedVersion: 2
+    m_Bits: 512
+  encounterPlayer: {fileID: 0}
+  encounterViewCamera: {fileID: 0}
+  showEncounterGizmos: 1
+  showEncounterSpawnDebug: 0
   easyDifficultyProfile: {fileID: 11400000, guid: 2e5216e1264e4dca80c4c45dbd441f7a, type: 2}
   mediumDifficultyProfile: {fileID: 11400000, guid: 770df0b58b5e42fcbacbf5f8f1abb865, type: 2}
   hardDifficultyProfile: {fileID: 11400000, guid: ab2415ba956945df851cdb027c0be786, type: 2}
@@ -2211,7 +2238,7 @@ Transform:
   m_GameObject: {fileID: 229631143}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 4.9673653, y: 2.7142973, z: 3.3171802}
+  m_LocalPosition: {x: 2, y: -0.11, z: 63.1}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children:
@@ -7892,10 +7919,10 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 19925b6b65787cf439172e5e095b51fe, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  configInitializer: {fileID: 950577123}
+  configInitializer: {fileID: 0}
   setConfigFactories: []
   goapSetConfigFactories:
-  - {fileID: 950577122}
+  - {fileID: 0}
 --- !u!114 &950577122
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -25775,7 +25802,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 2857187716034250571, guid: 76a523dc554bb4ec1bd9351646b8093f, type: 3}
       propertyPath: field of view
-      value: 147.84854
+      value: 147.86569
       objectReference: {fileID: 0}
     - target: {fileID: 2857187716034250571, guid: 76a523dc554bb4ec1bd9351646b8093f, type: 3}
       propertyPath: m_TargetTexture
@@ -25784,6 +25811,10 @@ PrefabInstance:
     - target: {fileID: 2857187716034250571, guid: 76a523dc554bb4ec1bd9351646b8093f, type: 3}
       propertyPath: m_projectionMatrixMode
       value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: 3957327853304994012, guid: 76a523dc554bb4ec1bd9351646b8093f, type: 3}
+      propertyPath: isGodMode
+      value: 0
       objectReference: {fileID: 0}
     - target: {fileID: 5410714147512533004, guid: 76a523dc554bb4ec1bd9351646b8093f, type: 3}
       propertyPath: m_Name
@@ -25833,7 +25864,7 @@ PrefabInstance:
     m_Modifications:
     - target: {fileID: 701316881919819721, guid: 1210c9efc440ac648bcb3d4754b03a5f, type: 3}
       propertyPath: m_LocalPosition.x
-      value: 9.99
+      value: 8.14
       objectReference: {fileID: 0}
     - target: {fileID: 701316881919819721, guid: 1210c9efc440ac648bcb3d4754b03a5f, type: 3}
       propertyPath: m_LocalPosition.y
@@ -25841,7 +25872,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 701316881919819721, guid: 1210c9efc440ac648bcb3d4754b03a5f, type: 3}
       propertyPath: m_LocalPosition.z
-      value: 54.14
+      value: 42.92
       objectReference: {fileID: 0}
     - target: {fileID: 701316881919819721, guid: 1210c9efc440ac648bcb3d4754b03a5f, type: 3}
       propertyPath: m_LocalRotation.w

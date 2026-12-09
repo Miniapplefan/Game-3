@@ -45,8 +45,6 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 	// NavMesh validation
 	public float navMeshSampleRadius = 2.5f;
 	public float navMeshEdgeClearance = 0.2f;
-	public bool rejectTacticalPathsThroughTarget = true;
-	public float tacticalTargetPathClearanceRadius = 1.5f;
 
 	// Agent-local fallback movement
 	public float agentFallbackRadius = 6f;
@@ -68,16 +66,6 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 	public float radialRecoveryMinDistanceMultiplier = 0.5f;
 	public float radialRecoveryMaxDistanceMultiplier = 1f;
 
-	// Early approach staging
-	public bool enableDepartureLane = true;
-	public float departureLaneForwardDistance = 4f;
-	public float departureLaneMaxLateralDistance = 7f;
-	public float departureLaneMinTargetDistanceMultiplier = 1.25f;
-	public bool enableOuterFlankStaging = true;
-	public float outerFlankStagingDistanceMultiplier = 1.5f;
-	public float outerFlankStagingCurrentDistanceFraction = 0.7f;
-	public float outerFlankStagingMinExtraDistance = 3f;
-	public float outerFlankStagingActivationBuffer = 1f;
 	public bool enableWideFlankSelection = true;
 	public int wideFlankOppositeClusterWeight = 100;
 	public int wideFlankNearestClaimWeight = 25;
@@ -1064,6 +1052,12 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 			return false;
 		}
 
+		if ((claim.ApproachPhase == RadialApproachPhase.DepartureLane && !IsDepartureLaneEnabled())
+			|| (claim.ApproachPhase == RadialApproachPhase.OuterFlank && !IsOuterFlankStagingEnabled()))
+		{
+			return false;
+		}
+
 		float targetShiftThresholdSqr = radialClaimReuseTargetMoveThreshold * radialClaimReuseTargetMoveThreshold;
 		if ((targetPosition - claim.LastKnownTargetPosition).sqrMagnitude > targetShiftThresholdSqr)
 		{
@@ -1577,15 +1571,15 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 	private bool TryGetDepartureLanePoint(IMonoAgent agent, TargetAngleClaimState targetState, Vector3 targetPosition, int sectorIndex, int agentId, float weaponRange, out Vector3 departurePoint)
 	{
 		departurePoint = agent.transform.position;
-		if (!enableDepartureLane || weaponRange <= 0f)
+		if (!IsDepartureLaneEnabled() || weaponRange <= 0f)
 		{
 			return false;
 		}
 
-		float forwardDistance = Mathf.Max(0.5f, departureLaneForwardDistance);
+		float forwardDistance = AttackConfig.DepartureLaneForwardDistance;
 		float currentDistance = Vector3.Distance(agent.transform.position, targetPosition);
 		float minimumTargetDistance = Mathf.Max(
-			weaponRange * Mathf.Max(1f, departureLaneMinTargetDistanceMultiplier),
+			weaponRange * Mathf.Max(0f, AttackConfig.DepartureLaneMinTargetDistanceMultiplier),
 			weaponRange + forwardDistance + radialDestinationReachedDistance);
 		if (currentDistance <= minimumTargetDistance)
 		{
@@ -1609,7 +1603,7 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 			? 0f
 			: Mathf.Lerp(0.45f, 1f, Mathf.Clamp01((absoluteSectorOffset - 1f) / (maxSectorOffset - 1f)));
 		float lateralDistance = Mathf.Sign(signedSectorOffset)
-			* Mathf.Max(0f, departureLaneMaxLateralDistance)
+			* AttackConfig.DepartureLaneMaxLateralDistance
 			* lateralFraction;
 		Vector3 rawPoint = agent.transform.position + forward * forwardDistance + right * lateralDistance;
 
@@ -1636,6 +1630,13 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 		return true;
 	}
 
+	private bool IsDepartureLaneEnabled()
+	{
+		return AttackConfig != null
+			&& AttackConfig.DepartureLaneForwardDistance > 0f
+			&& AttackConfig.DepartureLaneMaxLateralDistance > 0f;
+	}
+
 	private int GetSignedSectorOffset(int fromSector, int toSector)
 	{
 		int offset = WrapSectorIndex(toSector - fromSector);
@@ -1650,17 +1651,17 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 	private bool TryGetOuterFlankStagingPoint(IMonoAgent agent, TargetAngleClaimState targetState, Vector3 targetPosition, int sectorIndex, int agentId, float weaponRange, float innerMaxDistanceMultiplier, out Vector3 stagingPoint)
 	{
 		stagingPoint = agent.transform.position;
-		if (!enableOuterFlankStaging || weaponRange <= 0f)
+		if (!IsOuterFlankStagingEnabled() || weaponRange <= 0f)
 		{
 			return false;
 		}
 
 		float currentDistance = Vector3.Distance(agent.transform.position, targetPosition);
 		float stagingRadius = Mathf.Max(
-			weaponRange + Mathf.Max(0f, outerFlankStagingMinExtraDistance),
-			weaponRange * Mathf.Max(1f, outerFlankStagingDistanceMultiplier),
-			currentDistance * Mathf.Clamp(outerFlankStagingCurrentDistanceFraction, 0.1f, 0.9f));
-		float activationDistance = stagingRadius + Mathf.Max(0f, outerFlankStagingActivationBuffer);
+			weaponRange + Mathf.Max(0f, AttackConfig.OuterFlankStagingMinExtraDistance),
+			weaponRange * Mathf.Max(0f, AttackConfig.OuterFlankStagingDistanceMultiplier),
+			currentDistance * Mathf.Clamp(AttackConfig.OuterFlankStagingCurrentDistanceFraction, 0f, 0.9f));
+		float activationDistance = stagingRadius + Mathf.Max(0f, AttackConfig.OuterFlankStagingActivationBuffer);
 		if (currentDistance <= activationDistance)
 		{
 			return false;
@@ -1698,6 +1699,14 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 
 		stagingPoint = resolvedPoint;
 		return true;
+	}
+
+	private bool IsOuterFlankStagingEnabled()
+	{
+		return AttackConfig != null
+			&& (AttackConfig.OuterFlankStagingDistanceMultiplier > 0f
+				|| AttackConfig.OuterFlankStagingCurrentDistanceFraction > 0f
+				|| AttackConfig.OuterFlankStagingMinExtraDistance > 0f);
 	}
 
 	private bool TryGetBestTacticalPoint(IMonoAgent agent, BodyState bodyState, Vector3 targetAimPosition, TargetAngleClaimState targetState, Transform targetTransform, Vector3 targetPosition, int desiredSector, int agentId, float weaponRange, float minDistanceMultiplier, float maxDistanceMultiplier, out Vector3 bestPoint)
@@ -3024,7 +3033,8 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 
 	private bool TryResolveTacticalReachablePoint(IMonoAgent agent, Vector3 rawPoint, Vector3 targetPosition, out Vector3 reachablePoint, out bool pathTooCloseToTarget)
 	{
-		return TryResolveReachablePoint(agent, rawPoint, out reachablePoint, rejectTacticalPathsThroughTarget, targetPosition, out pathTooCloseToTarget);
+		bool rejectPathThroughTarget = AttackConfig == null || AttackConfig.RejectTacticalPathsThroughTarget;
+		return TryResolveReachablePoint(agent, rawPoint, out reachablePoint, rejectPathThroughTarget, targetPosition, out pathTooCloseToTarget);
 	}
 
 	private bool TryResolveReachablePoint(IMonoAgent agent, Vector3 rawPoint, out Vector3 reachablePoint, bool checkPathNearTarget, Vector3 targetPosition, out bool pathTooCloseToTarget)
@@ -3076,7 +3086,10 @@ public class HostileTargetSensor : LocalTargetSensorBase, IInjectable
 
 		if (checkPathNearTarget)
 		{
-			pathTooCloseToTarget = IsNavMeshPathTooCloseToTarget(SharedNavMeshPath, targetPosition, tacticalTargetPathClearanceRadius);
+			float clearanceRadius = AttackConfig != null
+				? AttackConfig.TacticalTargetPathClearanceRadius
+				: 1.5f;
+			pathTooCloseToTarget = IsNavMeshPathTooCloseToTarget(SharedNavMeshPath, targetPosition, clearanceRadius);
 		}
 
 		return true;

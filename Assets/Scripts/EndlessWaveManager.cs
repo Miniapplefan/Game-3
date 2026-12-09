@@ -14,6 +14,10 @@ public class EndlessWaveManager : MonoBehaviour
 	private const float GroupAreaDistanceScoreWeight = 0.35f;
 	private const float GroupAreaAngularScoreWeight = 0.65f;
 	private const float GroupAreaScoreJitter = 0.05f;
+	private const int EncounterAngularSectorCount = 8;
+	private const int UnownedEncounterToken = -1;
+	private const string EncounterTriggerRootName = "Encounter Triggers";
+	private const int MaximumEncounterDebugPositions = 64;
 	private static readonly ProfilerMarker TargetedPoseRestoreMarker = new ProfilerMarker("EndlessWave.TargetedPoseRestore");
 	private static readonly ProfilerMarker PhysicsRestoreMarker = new ProfilerMarker("EndlessWave.PhysicsRestore");
 	private static readonly ProfilerMarker BodyResetMarker = new ProfilerMarker("EndlessWave.BodyAndComponentReset");
@@ -81,6 +85,45 @@ public class EndlessWaveManager : MonoBehaviour
 
 	[SerializeField, Tooltip("Player used to rank spawn areas by distance. When empty, the scene PlayerController is used.")]
 	private Transform groupModePlayer;
+
+	[Header("Distributed Encounter Mode")]
+	[SerializeField, Tooltip("Generate spatial encounter triggers instead of starting the point or Group Mode wave loops.")]
+	private bool useDistributedEncounterMode;
+
+	[SerializeField, Tooltip("Optional transform defining the center and orientation of the trigger-placement rectangle. The manager transform is used when empty.")]
+	private Transform encounterBoundsReference;
+
+	[SerializeField, Tooltip("Width and depth of the trigger-placement rectangle in the bounds reference's local XZ plane.")]
+	private Vector2 encounterBoundsSize = new Vector2(30f, 30f);
+
+	[SerializeField] private int encounterPlacementSeed = 12345;
+	[SerializeField, Min(0)] private int encounterTriggerCount = 6;
+	[SerializeField, Min(0f)] private float minimumEncounterTriggerSpacing = 5f;
+	[SerializeField, Min(0.1f)] private float encounterTriggerWidth = 1.5f;
+	[SerializeField, Min(0.1f)] private float encounterTriggerDepth = 1.5f;
+	[SerializeField, Min(0.1f)] private float encounterTriggerHeight = 2.5f;
+
+	[Header("Distributed Encounter Spawning")]
+	[SerializeField, Min(1)] private int enemiesPerEncounterTrigger = 5;
+	[SerializeField, Min(0f)] private float minimumEncounterSpawnDelay = 0.3f;
+	[SerializeField, Min(0f)] private float maximumEncounterSpawnDelay = 1f;
+	[SerializeField, Min(0f), Tooltip("Minimum horizontal distance from the player's current position at which encounter enemies may spawn.")]
+	private float minimumEncounterSpawnDistance = 4f;
+	[SerializeField, Min(0f), Tooltip("Maximum horizontal distance from the player's current position at which encounter enemies may spawn.")]
+	private float maximumEncounterSpawnDistance = 10f;
+	[SerializeField, Min(1)] private int encounterSpawnCandidateAttempts = 40;
+	[SerializeField, Min(1)] private int encounterSpawnSearchPasses = 3;
+	[SerializeField, Min(0f)] private float encounterFailedSearchRetryDelay = 0.5f;
+	[SerializeField] private LayerMask encounterSpawnBlockingMask = 1 << 9;
+	[SerializeField] private LayerMask encounterVisibilityOcclusionMask = 1 << 9;
+	[SerializeField, Tooltip("Optional player override. The active PlayerController is used when empty.")]
+	private Transform encounterPlayer;
+	[SerializeField, Tooltip("Optional camera override used for visible-spawn rejection.")]
+	private Camera encounterViewCamera;
+
+	[Header("Distributed Encounter Debug")]
+	[SerializeField] private bool showEncounterGizmos = true;
+	[SerializeField] private bool showEncounterSpawnDebug;
 
 	[Header("Difficulty Profiles")]
 	[SerializeField] private EndlessWaveDifficultyProfile easyDifficultyProfile;
@@ -152,9 +195,15 @@ public class EndlessWaveManager : MonoBehaviour
 	private readonly HashSet<SpawnArea> warnedInvalidSpawnAreas = new HashSet<SpawnArea>();
 	private readonly HashSet<SpawnArea> previousWaveSpawnAreas = new HashSet<SpawnArea>();
 	private readonly Queue<PendingActivation> pendingActivations = new Queue<PendingActivation>();
+	private readonly List<EndlessEncounterTrigger> generatedEncounterTriggers = new List<EndlessEncounterTrigger>();
+	private readonly List<Vector3> encounterTriggerPreviewPositions = new List<Vector3>();
+	private readonly List<Vector3> acceptedEncounterSpawnPositions = new List<Vector3>();
+	private readonly List<Vector3> rejectedEncounterSpawnPositions = new List<Vector3>();
 	private Coroutine spawnCoroutine;
+	private Coroutine encounterSpawnCoroutine;
 	private Coroutine clearResultsCoroutine;
 	private Transform poolRoot;
+	private Transform encounterTriggerRoot;
 	private bool hasSpawnedOpeningWave;
 	private bool hasStartedRun;
 	private bool hasCompletedRun;
@@ -163,6 +212,12 @@ public class EndlessWaveManager : MonoBehaviour
 	private RoomDifficulty activeDifficulty = RoomDifficulty.Easy;
 	private float maximumEnemyAgentRadius;
 	private bool lastGroupSequenceWasBuilt;
+	private EncounterRuntimeState activeEncounter;
+	private bool encounterModeReady;
+	private bool warnedMissingEncounterCamera;
+	private int encounterGeneration;
+	private int nextEncounterOwnerToken = 1;
+	private int clearedEncounterTriggerCount;
 
 	public int ActiveEnemyCount { get; private set; }
 	public int TrackedCorpseCount { get; private set; }
@@ -183,8 +238,24 @@ public class EndlessWaveManager : MonoBehaviour
 		}
 	}
 	public int TotalPoolCount => pooledEnemies.Count;
-	public bool IsSpawning => spawnCoroutine != null;
+	public bool IsSpawning => spawnCoroutine != null || encounterSpawnCoroutine != null;
 	public bool HasReachedWaveLimit => limitWaveCount && WavesSpawned >= numberOfWaves;
+	public bool UseDistributedEncounterMode => useDistributedEncounterMode;
+	public int RequestedEncounterTriggerCount => encounterTriggerCount;
+	public int GeneratedEncounterTriggerCount => Application.isPlaying
+		? generatedEncounterTriggers.Count
+		: encounterTriggerPreviewPositions.Count;
+	public int ClearedEncounterTriggerCount => clearedEncounterTriggerCount;
+	public int ActiveEncounterTriggerId => activeEncounter != null && activeEncounter.Trigger != null
+		? activeEncounter.Trigger.TriggerId
+		: -1;
+	public int ActiveEncounterAssignedEnemies => activeEncounter != null ? activeEncounter.Assigned : 0;
+	public int ActiveEncounterPendingSpawns => activeEncounter != null ? activeEncounter.Pending : 0;
+	public int ActiveEncounterSpawnedEnemies => activeEncounter != null ? activeEncounter.Spawned : 0;
+	public int ActiveEncounterLivingEnemies => activeEncounter != null ? activeEncounter.Living : 0;
+	public int ActiveEncounterDefeatedEnemies => activeEncounter != null ? activeEncounter.Defeated : 0;
+	public int ActiveEncounterSkippedSpawns => activeEncounter != null ? activeEncounter.Skipped : 0;
+	public int ActiveEncounterCandidateFailures => activeEncounter != null ? activeEncounter.CandidateFailures : 0;
 
 	private enum EnemyState
 	{
@@ -203,6 +274,32 @@ public class EndlessWaveManager : MonoBehaviour
 		public PooledEnemy Enemy;
 		public EnemyState State;
 		public float CleanupTime;
+		public int EncounterOwnerToken = UnownedEncounterToken;
+	}
+
+	private sealed class EncounterRuntimeState
+	{
+		public EndlessEncounterTrigger Trigger;
+		public int Generation;
+		public int OwnerToken;
+		public Vector3 ActivationPlayerPosition;
+		public int Assigned;
+		public int Pending;
+		public int Spawned;
+		public int Living;
+		public int Defeated;
+		public int Skipped;
+		public int CandidateFailures;
+		public int[] SectorUsage = new int[EncounterAngularSectorCount];
+		public System.Random Random;
+	}
+
+	private struct EncounterSpawnCandidate
+	{
+		public Vector3 Position;
+		public int Sector;
+		public int ConcealmentRank;
+		public float Score;
 	}
 
 	private sealed class PooledEnemy
@@ -281,11 +378,23 @@ public class EndlessWaveManager : MonoBehaviour
 	private void Awake()
 	{
 		EnsureEnemyTypesInitialized();
-		ApplySelectedDifficulty();
+		if (useDistributedEncounterMode)
+		{
+			NormalizeRuntimeValues();
+		}
+		else
+		{
+			ApplySelectedDifficulty();
+		}
 		ResetRunResults();
 		RebuildSpawnPointsFromChildren();
 		CacheMaximumEnemyAgentRadius();
-		if (useGroupMode)
+		if (useDistributedEncounterMode)
+		{
+			ResolveEncounterPlayer();
+			GenerateEncounterTriggers();
+		}
+		else if (useGroupMode)
 		{
 			ResolveGroupModePlayer();
 			SampleSpawnAreas();
@@ -367,7 +476,11 @@ public class EndlessWaveManager : MonoBehaviour
 		for (int i = 0; i < transform.childCount; i++)
 		{
 			Transform child = transform.GetChild(i);
-			if (child == poolRoot || child.name == "Enemy Pool" || IsSpawnAreaCenter(child))
+			if (child == poolRoot
+				|| child == encounterTriggerRoot
+				|| child.name == "Enemy Pool"
+				|| child.name == EncounterTriggerRootName
+				|| IsSpawnAreaCenter(child))
 			{
 				continue;
 			}
@@ -563,6 +676,12 @@ public class EndlessWaveManager : MonoBehaviour
 
 	private void OnDisable()
 	{
+		if (useDistributedEncounterMode)
+		{
+			AbortActiveEncounter(true, true);
+			ReturnAllEncounterOwnedEnemiesToPool();
+			encounterModeReady = false;
+		}
 		StopSpawning();
 		CompletePendingActivationsImmediately();
 	}
@@ -589,6 +708,10 @@ public class EndlessWaveManager : MonoBehaviour
 		selectedSpawnAreas.Clear();
 		groupSpawnRequests.Clear();
 		previousWaveSpawnAreas.Clear();
+		generatedEncounterTriggers.Clear();
+		encounterTriggerPreviewPositions.Clear();
+		acceptedEncounterSpawnPositions.Clear();
+		rejectedEncounterSpawnPositions.Clear();
 		pendingActivations.Clear();
 		availableEnemiesByPrefab.Clear();
 		pooledEnemies.Clear();
@@ -612,6 +735,7 @@ public class EndlessWaveManager : MonoBehaviour
 		minimumPlayerSpawnDistance = Mathf.Max(0f, minimumPlayerSpawnDistance);
 		samplingAttemptsPerPosition = Mathf.Max(1, samplingAttemptsPerPosition);
 		sequentialSpawnDelay = Mathf.Max(MinimumSpawnInterval, sequentialSpawnDelay);
+		NormalizeEncounterValues();
 
 		if (spawnAreas == null)
 		{
@@ -631,7 +755,7 @@ public class EndlessWaveManager : MonoBehaviour
 		NormalizeIntervalRange(ref minTrickleInterval, ref maxTrickleInterval);
 
 		int assignedSpawnPointCount = CountAssignedSpawnPoints();
-		if (!useGroupMode && assignedSpawnPointCount > 0)
+		if (!useGroupMode && !useDistributedEncounterMode && assignedSpawnPointCount > 0)
 		{
 			waveSize = Mathf.Min(waveSize, assignedSpawnPointCount);
 		}
@@ -639,7 +763,7 @@ public class EndlessWaveManager : MonoBehaviour
 
 	public void StartSpawning()
 	{
-		if (spawnCoroutine != null || !isActiveAndEnabled)
+		if (spawnCoroutine != null || encounterSpawnCoroutine != null || !isActiveAndEnabled)
 		{
 			return;
 		}
@@ -654,6 +778,12 @@ public class EndlessWaveManager : MonoBehaviour
 		{
 			hasStartedRun = true;
 			runStartTime = Time.unscaledTime;
+		}
+
+		if (useDistributedEncounterMode)
+		{
+			encounterModeReady = true;
+			return;
 		}
 
 		if (useGroupMode)
@@ -681,13 +811,667 @@ public class EndlessWaveManager : MonoBehaviour
 
 	public void StopSpawning()
 	{
-		if (spawnCoroutine == null)
+		if (spawnCoroutine != null)
+		{
+			StopCoroutine(spawnCoroutine);
+			spawnCoroutine = null;
+		}
+
+		if (encounterSpawnCoroutine != null)
+		{
+			StopCoroutine(encounterSpawnCoroutine);
+			encounterSpawnCoroutine = null;
+			if (activeEncounter != null && activeEncounter.Pending > 0)
+			{
+				activeEncounter.Skipped += activeEncounter.Pending;
+				activeEncounter.Pending = 0;
+			}
+			TryClearActiveEncounter(false);
+		}
+	}
+
+	public void GenerateEncounterTriggers()
+	{
+		NormalizeEncounterValues();
+		ClearEncounterTriggersInternal(Application.isPlaying);
+		if (Application.isPlaying)
+		{
+			ResetRunResults();
+			encounterModeReady = false;
+		}
+		encounterGeneration++;
+
+		List<Vector3> positions = BuildEncounterTriggerPositions();
+		encounterTriggerPreviewPositions.AddRange(positions);
+		if (!Application.isPlaying)
+		{
+			Debug.Log(
+				$"{nameof(EndlessWaveManager)} previewed {positions.Count} of {encounterTriggerCount} requested encounter triggers.",
+				this);
+			return;
+		}
+
+		if (positions.Count == 0)
+		{
+			Debug.LogError(
+				$"{nameof(EndlessWaveManager)} generated no valid encounter triggers; encounter mode will remain idle.",
+				this);
+			return;
+		}
+
+		GameObject rootObject = new GameObject(EncounterTriggerRootName);
+		encounterTriggerRoot = rootObject.transform;
+		encounterTriggerRoot.SetParent(transform, true);
+		Quaternion triggerRotation = Quaternion.Euler(0f, GetEncounterBoundsTransform().eulerAngles.y, 0f);
+		Vector3 triggerSize = new Vector3(
+			encounterTriggerWidth,
+			encounterTriggerHeight,
+			encounterTriggerDepth);
+
+		for (int i = 0; i < positions.Count; i++)
+		{
+			GameObject triggerObject = new GameObject($"Encounter Trigger {i + 1:00}");
+			triggerObject.transform.SetParent(encounterTriggerRoot, true);
+			triggerObject.transform.SetPositionAndRotation(positions[i], triggerRotation);
+			EndlessEncounterTrigger trigger = triggerObject.AddComponent<EndlessEncounterTrigger>();
+			trigger.Initialize(this, i + 1, triggerSize);
+			generatedEncounterTriggers.Add(trigger);
+		}
+
+		Debug.Log(
+			$"{nameof(EndlessWaveManager)} generated {generatedEncounterTriggers.Count} of {encounterTriggerCount} requested encounter triggers with seed {encounterPlacementSeed}.",
+			this);
+	}
+
+	public void ClearEncounterTriggers()
+	{
+		ClearEncounterTriggersInternal(Application.isPlaying);
+		ResetRunResults();
+		encounterModeReady = false;
+	}
+
+	public void RegenerateEncounterTriggers()
+	{
+		GenerateEncounterTriggers();
+		if (Application.isPlaying && isActiveAndEnabled && useDistributedEncounterMode)
+		{
+			StartSpawning();
+		}
+	}
+
+	private void ClearEncounterTriggersInternal(bool returnOwnedEnemies)
+	{
+		if (encounterSpawnCoroutine != null)
+		{
+			StopCoroutine(encounterSpawnCoroutine);
+			encounterSpawnCoroutine = null;
+		}
+
+		AbortActiveEncounter(returnOwnedEnemies, false);
+		if (returnOwnedEnemies)
+		{
+			ReturnAllEncounterOwnedEnemiesToPool();
+		}
+
+		for (int i = 0; i < generatedEncounterTriggers.Count; i++)
+		{
+			EndlessEncounterTrigger trigger = generatedEncounterTriggers[i];
+			if (trigger == null)
+			{
+				continue;
+			}
+
+			trigger.gameObject.SetActive(false);
+			if (Application.isPlaying)
+			{
+				Destroy(trigger.gameObject);
+			}
+		}
+
+		if (encounterTriggerRoot != null)
+		{
+			encounterTriggerRoot.gameObject.SetActive(false);
+			if (Application.isPlaying)
+			{
+				Destroy(encounterTriggerRoot.gameObject);
+			}
+			encounterTriggerRoot = null;
+		}
+
+		generatedEncounterTriggers.Clear();
+		encounterTriggerPreviewPositions.Clear();
+		acceptedEncounterSpawnPositions.Clear();
+		rejectedEncounterSpawnPositions.Clear();
+		clearedEncounterTriggerCount = 0;
+	}
+
+	private List<Vector3> BuildEncounterTriggerPositions()
+	{
+		List<Vector3> accepted = new List<Vector3>();
+		if (encounterTriggerCount <= 0)
+		{
+			Debug.LogError($"{nameof(EndlessWaveManager)} cannot generate encounter triggers because the requested count is zero.", this);
+			return accepted;
+		}
+
+		Transform boundsTransform = GetEncounterBoundsTransform();
+		System.Random random = new System.Random(encounterPlacementSeed);
+		int attemptLimit = Mathf.Max(100, encounterTriggerCount * 50);
+		float spacingSqr = minimumEncounterTriggerSpacing * minimumEncounterTriggerSpacing;
+		Vector2 halfSize = encounterBoundsSize * 0.5f;
+
+		for (int attempt = 0; attempt < attemptLimit && accepted.Count < encounterTriggerCount; attempt++)
+		{
+			float localX = NextRange(random, -halfSize.x, halfSize.x);
+			float localZ = NextRange(random, -halfSize.y, halfSize.y);
+			Vector3 sample = boundsTransform.TransformPoint(new Vector3(localX, 0f, localZ));
+			if (!NavMesh.SamplePosition(sample, out NavMeshHit hit, navMeshSpawnSampleRadius, NavMesh.AllAreas)
+				|| !IsInsideEncounterBounds(hit.position))
+			{
+				continue;
+			}
+
+			bool hasRequiredSpacing = true;
+			for (int i = 0; i < accepted.Count; i++)
+			{
+				Vector3 offset = hit.position - accepted[i];
+				offset.y = 0f;
+				if (offset.sqrMagnitude < spacingSqr)
+				{
+					hasRequiredSpacing = false;
+					break;
+				}
+			}
+
+			if (hasRequiredSpacing)
+			{
+				accepted.Add(hit.position);
+			}
+		}
+
+		if (accepted.Count < encounterTriggerCount)
+		{
+			Debug.LogWarning(
+				$"{nameof(EndlessWaveManager)} placed {accepted.Count} of {encounterTriggerCount} requested encounter triggers after {attemptLimit} attempts without violating spacing.",
+				this);
+		}
+
+		return accepted;
+	}
+
+	private Transform GetEncounterBoundsTransform()
+	{
+		return encounterBoundsReference != null ? encounterBoundsReference : transform;
+	}
+
+	private bool IsInsideEncounterBounds(Vector3 worldPosition)
+	{
+		Vector3 local = GetEncounterBoundsTransform().InverseTransformPoint(worldPosition);
+		Vector2 halfSize = encounterBoundsSize * 0.5f;
+		return Mathf.Abs(local.x) <= halfSize.x && Mathf.Abs(local.z) <= halfSize.y;
+	}
+
+	public bool TryActivateEncounter(EndlessEncounterTrigger trigger)
+	{
+		if (!useDistributedEncounterMode
+			|| !encounterModeReady
+			|| trigger == null
+			|| trigger.State != EncounterTriggerState.Available
+			|| activeEncounter != null
+			|| !generatedEncounterTriggers.Contains(trigger))
+		{
+			return false;
+		}
+
+		ResolveEncounterPlayer();
+		if (encounterPlayer == null)
+		{
+			Debug.LogError($"{nameof(EndlessWaveManager)} cannot activate an encounter because no player was found.", this);
+			return false;
+		}
+
+		int ownerToken = nextEncounterOwnerToken++;
+		activeEncounter = new EncounterRuntimeState
+		{
+			Trigger = trigger,
+			Generation = encounterGeneration,
+			OwnerToken = ownerToken,
+			ActivationPlayerPosition = encounterPlayer.position,
+			Assigned = enemiesPerEncounterTrigger,
+			Pending = enemiesPerEncounterTrigger,
+			Random = new System.Random(DeriveEncounterSeed(encounterPlacementSeed, encounterGeneration, trigger.TriggerId))
+		};
+
+		acceptedEncounterSpawnPositions.Clear();
+		rejectedEncounterSpawnPositions.Clear();
+		trigger.SetState(EncounterTriggerState.Active);
+		encounterSpawnCoroutine = StartCoroutine(SpawnEncounterSequence(activeEncounter));
+		return true;
+	}
+
+	private IEnumerator SpawnEncounterSequence(EncounterRuntimeState encounter)
+	{
+		for (int requestIndex = 0; requestIndex < encounter.Assigned; requestIndex++)
+		{
+			float delay = NextRange(encounter.Random, minimumEncounterSpawnDelay, maximumEncounterSpawnDelay);
+			if (delay > 0f)
+			{
+				yield return new WaitForSeconds(delay);
+			}
+
+			if (!IsCurrentEncounter(encounter))
+			{
+				yield break;
+			}
+
+			EnemySpawnEntry enemyType = SelectEnemyType(encounter.Random);
+			bool spawned = false;
+			bool foundSpawnCandidate = false;
+			if (enemyType != null && enemyType.Prefab != null)
+			{
+				for (int pass = 0; pass < encounterSpawnSearchPasses; pass++)
+				{
+					if (TryFindEncounterSpawnCandidate(encounter, enemyType.Prefab, out EncounterSpawnCandidate candidate))
+					{
+						foundSpawnCandidate = true;
+						spawned = SpawnEncounterEnemy(enemyType, candidate.Position, encounter, candidate.Sector);
+						break;
+					}
+
+					if (pass + 1 < encounterSpawnSearchPasses && encounterFailedSearchRetryDelay > 0f)
+					{
+						yield return new WaitForSeconds(encounterFailedSearchRetryDelay);
+						if (!IsCurrentEncounter(encounter))
+						{
+							yield break;
+						}
+					}
+				}
+			}
+
+			encounter.Pending = Mathf.Max(0, encounter.Pending - 1);
+			if (!spawned)
+			{
+				encounter.Skipped++;
+				string failureReason = foundSpawnCandidate
+					? "the existing pool could not provide the selected enemy"
+					: "bounded candidate placement failed";
+				Debug.LogWarning(
+					$"Encounter trigger {encounter.Trigger.TriggerId} skipped assigned enemy {requestIndex + 1} of {encounter.Assigned} because {failureReason}.",
+					encounter.Trigger);
+			}
+		}
+
+		if (IsCurrentEncounter(encounter))
+		{
+			encounterSpawnCoroutine = null;
+			TryClearActiveEncounter();
+			TryCompleteRun();
+		}
+	}
+
+	private bool SpawnEncounterEnemy(
+		EnemySpawnEntry enemyType,
+		Vector3 spawnPosition,
+		EncounterRuntimeState encounter,
+		int sector)
+	{
+		if (!SpawnEnemyInternal(
+			enemyType,
+			spawnPosition,
+			encounter.Trigger.transform.rotation,
+			encounter.Trigger.transform,
+			encounter.OwnerToken,
+			true))
+		{
+			return false;
+		}
+
+		encounter.Spawned++;
+		encounter.Living++;
+		encounter.SectorUsage[sector]++;
+		AddBoundedDebugPosition(acceptedEncounterSpawnPositions, spawnPosition);
+		return true;
+	}
+
+	private bool IsCurrentEncounter(EncounterRuntimeState encounter)
+	{
+		return encounter != null
+			&& ReferenceEquals(activeEncounter, encounter)
+			&& encounter.Generation == encounterGeneration;
+	}
+
+	private bool TryFindEncounterSpawnCandidate(
+		EncounterRuntimeState encounter,
+		GameObject enemyPrefabForSpawn,
+		out EncounterSpawnCandidate bestCandidate)
+	{
+		bestCandidate = default;
+		if (encounter == null || encounter.Trigger == null || enemyPrefabForSpawn == null)
+		{
+			return false;
+		}
+
+		NavMeshAgent prefabAgent = enemyPrefabForSpawn.GetComponentInChildren<NavMeshAgent>(true);
+		float agentRadius = prefabAgent != null ? Mathf.Max(0.05f, prefabAgent.radius) : Mathf.Max(0.5f, maximumEnemyAgentRadius);
+		float agentHeight = prefabAgent != null ? Mathf.Max(agentRadius * 2f, prefabAgent.height) : 2f;
+		int areaMask = prefabAgent != null ? prefabAgent.areaMask : NavMesh.AllAreas;
+		Camera viewCamera = ResolveEncounterCamera();
+		Plane[] frustumPlanes = viewCamera != null ? GeometryUtility.CalculateFrustumPlanes(viewCamera) : null;
+		ResolveEncounterPlayer();
+		if (encounterPlayer == null)
+		{
+			return false;
+		}
+
+		bool foundCandidate = false;
+		Vector3 anchor = encounterPlayer.position;
+
+		for (int attempt = 0; attempt < encounterSpawnCandidateAttempts; attempt++)
+		{
+			float angle = NextRange(encounter.Random, 0f, Mathf.PI * 2f);
+			float radiusSqr = NextRange(
+				encounter.Random,
+				minimumEncounterSpawnDistance * minimumEncounterSpawnDistance,
+				maximumEncounterSpawnDistance * maximumEncounterSpawnDistance);
+			float radius = Mathf.Sqrt(radiusSqr);
+			Vector3 rawPosition = anchor + new Vector3(Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius);
+
+			if (!TryValidateEncounterSpawnPosition(
+				rawPosition,
+				anchor,
+				agentRadius,
+				agentHeight,
+				areaMask,
+				out Vector3 validPosition))
+			{
+				encounter.CandidateFailures++;
+				AddBoundedDebugPosition(rejectedEncounterSpawnPositions, rawPosition);
+				continue;
+			}
+
+			int concealmentRank = GetEncounterConcealmentRank(
+				validPosition,
+				agentRadius,
+				agentHeight,
+				viewCamera,
+				frustumPlanes);
+			if (concealmentRank <= 0)
+			{
+				encounter.CandidateFailures++;
+				AddBoundedDebugPosition(rejectedEncounterSpawnPositions, validPosition);
+				continue;
+			}
+
+			int sector = GetEncounterSector(anchor, validPosition);
+			float score = concealmentRank * 1000f
+				- encounter.SectorUsage[sector] * 10f
+				+ NextRange(encounter.Random, 0f, 1f);
+			if (!foundCandidate || score > bestCandidate.Score)
+			{
+				foundCandidate = true;
+				bestCandidate = new EncounterSpawnCandidate
+				{
+					Position = validPosition,
+					Sector = sector,
+					ConcealmentRank = concealmentRank,
+					Score = score
+				};
+			}
+		}
+
+		return foundCandidate;
+	}
+
+	private bool TryValidateEncounterSpawnPosition(
+		Vector3 rawPosition,
+		Vector3 encounterAnchor,
+		float agentRadius,
+		float agentHeight,
+		int areaMask,
+		out Vector3 validPosition)
+	{
+		validPosition = rawPosition;
+		if (!NavMesh.SamplePosition(rawPosition, out NavMeshHit hit, navMeshSpawnSampleRadius, areaMask))
+		{
+			return false;
+		}
+
+		validPosition = hit.position;
+		Vector3 anchorOffset = validPosition - encounterAnchor;
+		anchorOffset.y = 0f;
+		float distanceSqr = anchorOffset.sqrMagnitude;
+		if (distanceSqr < minimumEncounterSpawnDistance * minimumEncounterSpawnDistance
+			|| distanceSqr > maximumEncounterSpawnDistance * maximumEncounterSpawnDistance)
+		{
+			return false;
+		}
+
+		float requiredEdgeClearance = Mathf.Max(minimumNavMeshEdgeClearance, agentRadius);
+		if (requiredEdgeClearance > 0f
+			&& (!NavMesh.FindClosestEdge(validPosition, out NavMeshHit edgeHit, areaMask)
+				|| edgeHit.distance < requiredEdgeClearance))
+		{
+			return false;
+		}
+
+		if (encounterSpawnBlockingMask.value != 0)
+		{
+			const float clearanceSkin = 0.05f;
+			float checkRadius = Mathf.Max(0.02f, agentRadius - clearanceSkin);
+			Vector3 capsuleBottom = validPosition + Vector3.up * (agentRadius + clearanceSkin);
+			Vector3 capsuleTop = validPosition + Vector3.up * Mathf.Max(
+				agentRadius + clearanceSkin,
+				agentHeight - agentRadius);
+			if (Physics.CheckCapsule(
+				capsuleBottom,
+				capsuleTop,
+				checkRadius,
+				encounterSpawnBlockingMask,
+				QueryTriggerInteraction.Ignore))
+			{
+				return false;
+			}
+		}
+
+		if (!HasEncounterEnemySeparation(validPosition, agentRadius))
+		{
+			return false;
+		}
+
+		ResolveEncounterPlayer();
+		if (encounterPlayer != null)
+		{
+			Vector3 playerOffset = validPosition - encounterPlayer.position;
+			playerOffset.y = 0f;
+			if (playerOffset.sqrMagnitude < minimumEncounterSpawnDistance * minimumEncounterSpawnDistance)
+			{
+				return false;
+			}
+
+			if (NavMesh.SamplePosition(encounterPlayer.position, out NavMeshHit playerHit, navMeshSpawnSampleRadius, areaMask))
+			{
+				NavMeshPath path = new NavMeshPath();
+				if (!NavMesh.CalculatePath(validPosition, playerHit.position, areaMask, path)
+					|| path.status != NavMeshPathStatus.PathComplete)
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	private bool HasEncounterEnemySeparation(Vector3 position, float radius)
+	{
+		for (int i = 0; i < trackedEnemies.Count; i++)
+		{
+			TrackedEnemy tracked = trackedEnemies[i];
+			if (tracked == null
+				|| tracked.State != EnemyState.Alive
+				|| tracked.Enemy == null
+				|| tracked.Enemy.Root == null)
+			{
+				continue;
+			}
+
+			float otherRadius = tracked.Enemy.NavMeshAgent != null
+				? Mathf.Max(0.05f, tracked.Enemy.NavMeshAgent.radius)
+				: Mathf.Max(0.5f, maximumEnemyAgentRadius);
+			Vector3 offset = position - tracked.Enemy.Root.transform.position;
+			offset.y = 0f;
+			float requiredDistance = radius + otherRadius;
+			if (offset.sqrMagnitude < requiredDistance * requiredDistance)
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private int GetEncounterConcealmentRank(
+		Vector3 position,
+		float agentRadius,
+		float agentHeight,
+		Camera viewCamera,
+		Plane[] frustumPlanes)
+	{
+		if (viewCamera == null || frustumPlanes == null)
+		{
+			if (!warnedMissingEncounterCamera)
+			{
+				warnedMissingEncounterCamera = true;
+				Debug.LogWarning(
+					$"{nameof(EndlessWaveManager)} found no active encounter camera; spawn visibility filtering will use navigation and clearance only.",
+					this);
+			}
+			return 1;
+		}
+
+		Bounds bodyBounds = new Bounds(
+			position + Vector3.up * (agentHeight * 0.5f),
+			new Vector3(agentRadius * 2f, agentHeight, agentRadius * 2f));
+		if (!GeometryUtility.TestPlanesAABB(frustumPlanes, bodyBounds))
+		{
+			return 1;
+		}
+
+		Vector3 torso = position + Vector3.up * (agentHeight * 0.55f);
+		Vector3 head = position + Vector3.up * (agentHeight * 0.9f);
+		bool torsoOccluded = IsEncounterSampleOccluded(viewCamera.transform.position, torso);
+		bool headOccluded = IsEncounterSampleOccluded(viewCamera.transform.position, head);
+		return torsoOccluded && headOccluded ? 2 : 0;
+	}
+
+	private bool IsEncounterSampleOccluded(Vector3 cameraPosition, Vector3 samplePosition)
+	{
+		Vector3 direction = samplePosition - cameraPosition;
+		float distance = direction.magnitude;
+		if (distance <= Mathf.Epsilon)
+		{
+			return false;
+		}
+
+		return Physics.Raycast(
+			cameraPosition,
+			direction / distance,
+			distance,
+			encounterVisibilityOcclusionMask,
+			QueryTriggerInteraction.Ignore);
+	}
+
+	private Camera ResolveEncounterCamera()
+	{
+		if (encounterViewCamera != null
+			&& encounterViewCamera.enabled
+			&& encounterViewCamera.gameObject.activeInHierarchy)
+		{
+			return encounterViewCamera;
+		}
+
+		Camera mainCamera = Camera.main;
+		if (mainCamera != null && mainCamera.enabled && mainCamera.gameObject.activeInHierarchy)
+		{
+			return mainCamera;
+		}
+
+		ResolveEncounterPlayer();
+		if (encounterPlayer == null)
+		{
+			return null;
+		}
+
+		Camera[] cameras = encounterPlayer.GetComponentsInChildren<Camera>(true);
+		for (int i = 0; i < cameras.Length; i++)
+		{
+			Camera candidate = cameras[i];
+			if (candidate.enabled && candidate.gameObject.activeInHierarchy)
+			{
+				encounterViewCamera = candidate;
+				return candidate;
+			}
+		}
+
+		return null;
+	}
+
+	private void ResolveEncounterPlayer()
+	{
+		if (encounterPlayer != null)
 		{
 			return;
 		}
 
-		StopCoroutine(spawnCoroutine);
-		spawnCoroutine = null;
+		PlayerController playerController = FindObjectOfType<PlayerController>();
+		if (playerController != null)
+		{
+			encounterPlayer = playerController.transform;
+		}
+	}
+
+	private static int GetEncounterSector(Vector3 playerPosition, Vector3 position)
+	{
+		Vector3 offset = position - playerPosition;
+		float angle = Mathf.Atan2(offset.z, offset.x) * Mathf.Rad2Deg;
+		if (angle < 0f)
+		{
+			angle += 360f;
+		}
+		return Mathf.Clamp(
+			Mathf.FloorToInt(angle / (360f / EncounterAngularSectorCount)),
+			0,
+			EncounterAngularSectorCount - 1);
+	}
+
+	private static int DeriveEncounterSeed(int baseSeed, int generation, int triggerId)
+	{
+		unchecked
+		{
+			int hash = baseSeed;
+			hash = hash * 397 ^ generation;
+			hash = hash * 397 ^ triggerId;
+			return hash;
+		}
+	}
+
+	private static float NextRange(System.Random random, float minimum, float maximum)
+	{
+		if (maximum <= minimum)
+		{
+			return minimum;
+		}
+		return minimum + (float)random.NextDouble() * (maximum - minimum);
+	}
+
+	private static void AddBoundedDebugPosition(List<Vector3> positions, Vector3 position)
+	{
+		if (positions.Count >= MaximumEncounterDebugPositions)
+		{
+			positions.RemoveAt(0);
+		}
+		positions.Add(position);
 	}
 
 	private IEnumerator SpawnLoop()
@@ -1273,13 +2057,27 @@ public class EndlessWaveManager : MonoBehaviour
 
 	private bool SpawnEnemy(Vector3 spawnPosition, Quaternion spawnRotation, Transform warningContext)
 	{
-		if (ActiveEnemyCount >= maxActiveEnemies)
-		{
-			return false;
-		}
-
 		EnemySpawnEntry selectedEnemyType = SelectEnemyType();
-		if (selectedEnemyType == null || selectedEnemyType.Prefab == null)
+		return SpawnEnemyInternal(
+			selectedEnemyType,
+			spawnPosition,
+			spawnRotation,
+			warningContext,
+			UnownedEncounterToken,
+			false);
+	}
+
+	private bool SpawnEnemyInternal(
+		EnemySpawnEntry selectedEnemyType,
+		Vector3 spawnPosition,
+		Quaternion spawnRotation,
+		Transform warningContext,
+		int encounterOwnerToken,
+		bool ignoreActiveEnemyCapacity)
+	{
+		if ((!ignoreActiveEnemyCapacity && ActiveEnemyCount >= maxActiveEnemies)
+			|| selectedEnemyType == null
+			|| selectedEnemyType.Prefab == null)
 		{
 			return false;
 		}
@@ -1295,7 +2093,8 @@ public class EndlessWaveManager : MonoBehaviour
 		trackedEnemies.Add(new TrackedEnemy
 		{
 			Enemy = enemy,
-			State = EnemyState.Alive
+			State = EnemyState.Alive,
+			EncounterOwnerToken = encounterOwnerToken
 		});
 
 		ActiveEnemyCount++;
@@ -1332,6 +2131,12 @@ public class EndlessWaveManager : MonoBehaviour
 					ActiveEnemyCount = Mathf.Max(0, ActiveEnemyCount - 1);
 					TrackedCorpseCount++;
 					EnemiesDefeated++;
+					if (activeEncounter != null
+						&& enemy.EncounterOwnerToken == activeEncounter.OwnerToken)
+					{
+						activeEncounter.Living = Mathf.Max(0, activeEncounter.Living - 1);
+						activeEncounter.Defeated++;
+					}
 				}
 			}
 
@@ -1342,15 +2147,23 @@ public class EndlessWaveManager : MonoBehaviour
 			}
 		}
 
+		TryClearActiveEncounter();
 		TryCompleteRun();
 	}
 
 	private void ResetRunResults()
 	{
+		if (clearResultsCoroutine != null)
+		{
+			StopCoroutine(clearResultsCoroutine);
+			clearResultsCoroutine = null;
+		}
 		hasStartedRun = false;
 		hasCompletedRun = false;
+		hasSpawnedOpeningWave = false;
 		runStartTime = 0f;
 		completedRunTime = 0f;
+		WavesSpawned = 0;
 		EnemiesDefeated = 0;
 
 		if (clearResultsCanvas != null)
@@ -1361,6 +2174,22 @@ public class EndlessWaveManager : MonoBehaviour
 
 	private void TryCompleteRun()
 	{
+		if (useDistributedEncounterMode)
+		{
+			if (!hasStartedRun
+				|| hasCompletedRun
+				|| generatedEncounterTriggers.Count == 0
+				|| activeEncounter != null
+				|| encounterSpawnCoroutine != null
+				|| clearedEncounterTriggerCount < generatedEncounterTriggers.Count)
+			{
+				return;
+			}
+
+			CompleteRun();
+			return;
+		}
+
 		if (!hasStartedRun
 			|| hasCompletedRun
 			|| !HasReachedWaveLimit
@@ -1369,9 +2198,125 @@ public class EndlessWaveManager : MonoBehaviour
 			return;
 		}
 
+		CompleteRun();
+	}
+
+	private void CompleteRun()
+	{
+		if (hasCompletedRun)
+		{
+			return;
+		}
+
 		hasCompletedRun = true;
 		completedRunTime = Mathf.Max(0f, Time.unscaledTime - runStartTime);
 		clearResultsCoroutine = StartCoroutine(ShowClearResultsAfterDelay());
+	}
+
+	private void TryClearActiveEncounter(bool activateOccupiedTrigger = true)
+	{
+		if (activeEncounter == null
+			|| activeEncounter.Pending > 0
+			|| activeEncounter.Living > 0
+			|| encounterSpawnCoroutine != null)
+		{
+			return;
+		}
+
+		EncounterRuntimeState completed = activeEncounter;
+		if (completed.Trigger != null)
+		{
+			completed.Trigger.SetState(EncounterTriggerState.Cleared);
+		}
+		clearedEncounterTriggerCount++;
+		activeEncounter = null;
+
+		Debug.Log(
+			$"Encounter trigger {(completed.Trigger != null ? completed.Trigger.TriggerId : -1)} cleared: assigned {completed.Assigned}, spawned {completed.Spawned}, defeated {completed.Defeated}, skipped {completed.Skipped}, candidate failures {completed.CandidateFailures}.",
+			completed.Trigger != null ? (UnityEngine.Object)completed.Trigger : this);
+
+		if (activateOccupiedTrigger)
+		{
+			TryActivateOccupiedEncounterTrigger();
+		}
+	}
+
+	private void TryActivateOccupiedEncounterTrigger()
+	{
+		if (!encounterModeReady || activeEncounter != null)
+		{
+			return;
+		}
+
+		for (int i = 0; i < generatedEncounterTriggers.Count; i++)
+		{
+			EndlessEncounterTrigger trigger = generatedEncounterTriggers[i];
+			if (trigger != null
+				&& trigger.State == EncounterTriggerState.Available
+				&& trigger.HasPlayerInside
+				&& TryActivateEncounter(trigger))
+			{
+				return;
+			}
+		}
+	}
+
+	private void AbortActiveEncounter(bool returnOwnedEnemies, bool restoreTriggerAvailability)
+	{
+		if (encounterSpawnCoroutine != null)
+		{
+			StopCoroutine(encounterSpawnCoroutine);
+			encounterSpawnCoroutine = null;
+		}
+
+		if (activeEncounter == null)
+		{
+			return;
+		}
+
+		if (restoreTriggerAvailability
+			&& activeEncounter.Trigger != null
+			&& activeEncounter.Trigger.State != EncounterTriggerState.Cleared)
+		{
+			activeEncounter.Trigger.SetState(EncounterTriggerState.Available);
+		}
+
+		if (returnOwnedEnemies)
+		{
+			ReturnEncounterOwnedEnemiesToPool(activeEncounter.OwnerToken);
+		}
+
+		activeEncounter = null;
+	}
+
+	private void ReturnAllEncounterOwnedEnemiesToPool()
+	{
+		for (int i = trackedEnemies.Count - 1; i >= 0; i--)
+		{
+			TrackedEnemy tracked = trackedEnemies[i];
+			if (tracked.EncounterOwnerToken == UnownedEncounterToken)
+			{
+				continue;
+			}
+
+			ReturnToPool(tracked.Enemy);
+			RemoveTrackedEnemyAt(i, tracked.State);
+		}
+	}
+
+	private void ReturnEncounterOwnedEnemiesToPool(int ownerToken)
+	{
+		for (int i = trackedEnemies.Count - 1; i >= 0; i--)
+		{
+			TrackedEnemy tracked = trackedEnemies[i];
+			if (tracked.EncounterOwnerToken != ownerToken)
+			{
+				continue;
+			}
+
+			ReturnToPool(tracked.Enemy);
+			RemoveTrackedEnemyAt(i, tracked.State);
+		}
 	}
 
 	private IEnumerator ShowClearResultsAfterDelay()
@@ -1395,7 +2340,9 @@ public class EndlessWaveManager : MonoBehaviour
 
 		if (difficultyText != null)
 		{
-			difficultyText.text = $"Difficulty: {activeDifficulty}";
+			difficultyText.text = useDistributedEncounterMode
+				? "Mode: Encounters"
+				: $"Difficulty: {activeDifficulty}";
 		}
 
 		if (clearResultsCanvas != null)
@@ -1999,6 +2946,31 @@ public class EndlessWaveManager : MonoBehaviour
 			return false;
 		}
 
+		if (useDistributedEncounterMode)
+		{
+			ResolveEncounterPlayer();
+			if (encounterPlayer == null)
+			{
+				validationError = $"Distributed Encounter Mode requires an active {nameof(PlayerController)} or an assigned player Transform.";
+				return false;
+			}
+
+			if (encounterTriggerCount <= 0)
+			{
+				validationError = "Distributed Encounter Mode requires at least one requested trigger.";
+				return false;
+			}
+
+			if (generatedEncounterTriggers.Count == 0)
+			{
+				validationError = "Distributed Encounter Mode generated no valid NavMesh trigger positions.";
+				return false;
+			}
+
+			validationError = null;
+			return true;
+		}
+
 		if (useGroupMode)
 		{
 			ResolveGroupModePlayer();
@@ -2102,6 +3074,44 @@ public class EndlessWaveManager : MonoBehaviour
 		return lastEnabledEnemyType;
 	}
 
+	private EnemySpawnEntry SelectEnemyType(System.Random random)
+	{
+		double totalWeight = 0d;
+		for (int i = 0; i < enemyTypes.Count; i++)
+		{
+			EnemySpawnEntry enemyType = enemyTypes[i];
+			if (IsEnemyTypeEnabled(enemyType))
+			{
+				totalWeight += enemyType.SpawnWeight;
+			}
+		}
+
+		if (totalWeight <= 0d)
+		{
+			return null;
+		}
+
+		double selection = random.NextDouble() * totalWeight;
+		EnemySpawnEntry lastEnabledEnemyType = null;
+		for (int i = 0; i < enemyTypes.Count; i++)
+		{
+			EnemySpawnEntry enemyType = enemyTypes[i];
+			if (!IsEnemyTypeEnabled(enemyType))
+			{
+				continue;
+			}
+
+			lastEnabledEnemyType = enemyType;
+			selection -= enemyType.SpawnWeight;
+			if (selection <= 0d)
+			{
+				return enemyType;
+			}
+		}
+
+		return lastEnabledEnemyType;
+	}
+
 	private static bool IsEnemyTypeEnabled(EnemySpawnEntry enemyType)
 	{
 		return enemyType != null && enemyType.Prefab != null && enemyType.SpawnWeight > 0f;
@@ -2122,8 +3132,42 @@ public class EndlessWaveManager : MonoBehaviour
 		minimumPlayerSpawnDistance = Mathf.Max(0f, minimumPlayerSpawnDistance);
 		samplingAttemptsPerPosition = Mathf.Max(1, samplingAttemptsPerPosition);
 		sequentialSpawnDelay = Mathf.Max(MinimumSpawnInterval, sequentialSpawnDelay);
+		NormalizeEncounterValues();
 		NormalizeIntervalRange(ref minWaveInterval, ref maxWaveInterval);
 		NormalizeIntervalRange(ref minTrickleInterval, ref maxTrickleInterval);
+	}
+
+	private void NormalizeEncounterValues()
+	{
+		encounterBoundsSize.x = Mathf.Max(0.1f, encounterBoundsSize.x);
+		encounterBoundsSize.y = Mathf.Max(0.1f, encounterBoundsSize.y);
+		encounterTriggerCount = Mathf.Max(0, encounterTriggerCount);
+		minimumEncounterTriggerSpacing = Mathf.Max(0f, minimumEncounterTriggerSpacing);
+		encounterTriggerWidth = Mathf.Max(0.1f, encounterTriggerWidth);
+		encounterTriggerDepth = Mathf.Max(0.1f, encounterTriggerDepth);
+		encounterTriggerHeight = Mathf.Max(0.1f, encounterTriggerHeight);
+		enemiesPerEncounterTrigger = Mathf.Max(1, enemiesPerEncounterTrigger);
+		minimumEncounterSpawnDelay = Mathf.Max(0f, minimumEncounterSpawnDelay);
+		maximumEncounterSpawnDelay = Mathf.Max(0f, maximumEncounterSpawnDelay);
+		if (minimumEncounterSpawnDelay > maximumEncounterSpawnDelay)
+		{
+			float previousMinimum = minimumEncounterSpawnDelay;
+			minimumEncounterSpawnDelay = maximumEncounterSpawnDelay;
+			maximumEncounterSpawnDelay = previousMinimum;
+		}
+
+		minimumEncounterSpawnDistance = Mathf.Max(0f, minimumEncounterSpawnDistance);
+		maximumEncounterSpawnDistance = Mathf.Max(0f, maximumEncounterSpawnDistance);
+		if (minimumEncounterSpawnDistance > maximumEncounterSpawnDistance)
+		{
+			float previousMinimum = minimumEncounterSpawnDistance;
+			minimumEncounterSpawnDistance = maximumEncounterSpawnDistance;
+			maximumEncounterSpawnDistance = previousMinimum;
+		}
+
+		encounterSpawnCandidateAttempts = Mathf.Max(1, encounterSpawnCandidateAttempts);
+		encounterSpawnSearchPasses = Mathf.Max(1, encounterSpawnSearchPasses);
+		encounterFailedSearchRetryDelay = Mathf.Max(0f, encounterFailedSearchRetryDelay);
 	}
 
 	private static void NormalizeIntervalRange(ref float minimum, ref float maximum)
@@ -2183,6 +3227,11 @@ public class EndlessWaveManager : MonoBehaviour
 
 	private void OnDrawGizmosSelected()
 	{
+		if (showEncounterGizmos)
+		{
+			DrawEncounterGizmos();
+		}
+
 		if (spawnAreas == null)
 		{
 			return;
@@ -2219,6 +3268,122 @@ public class EndlessWaveManager : MonoBehaviour
 			{
 				Gizmos.DrawSphere(area.ValidPositions[positionIndex], 0.15f);
 			}
+		}
+	}
+
+	private void DrawEncounterGizmos()
+	{
+		Transform boundsTransform = GetEncounterBoundsTransform();
+		Vector2 halfSize = encounterBoundsSize * 0.5f;
+		Vector3 cornerA = boundsTransform.TransformPoint(new Vector3(-halfSize.x, 0f, -halfSize.y));
+		Vector3 cornerB = boundsTransform.TransformPoint(new Vector3(halfSize.x, 0f, -halfSize.y));
+		Vector3 cornerC = boundsTransform.TransformPoint(new Vector3(halfSize.x, 0f, halfSize.y));
+		Vector3 cornerD = boundsTransform.TransformPoint(new Vector3(-halfSize.x, 0f, halfSize.y));
+		Gizmos.color = new Color(0.2f, 0.7f, 1f, 0.9f);
+		Gizmos.DrawLine(cornerA, cornerB);
+		Gizmos.DrawLine(cornerB, cornerC);
+		Gizmos.DrawLine(cornerC, cornerD);
+		Gizmos.DrawLine(cornerD, cornerA);
+
+		if (Application.isPlaying && generatedEncounterTriggers.Count > 0)
+		{
+			for (int i = 0; i < generatedEncounterTriggers.Count; i++)
+			{
+				EndlessEncounterTrigger trigger = generatedEncounterTriggers[i];
+				if (trigger == null)
+				{
+					continue;
+				}
+
+				switch (trigger.State)
+				{
+					case EncounterTriggerState.Active:
+						Gizmos.color = Color.yellow;
+						break;
+					case EncounterTriggerState.Cleared:
+						Gizmos.color = Color.gray;
+						break;
+					default:
+						Gizmos.color = Color.cyan;
+						break;
+				}
+
+				Matrix4x4 previousMatrix = Gizmos.matrix;
+				BoxCollider triggerCollider = trigger.GetComponent<BoxCollider>();
+				if (triggerCollider != null)
+				{
+					Gizmos.matrix = triggerCollider.transform.localToWorldMatrix;
+					Gizmos.DrawWireCube(triggerCollider.center, triggerCollider.size);
+				}
+				else
+				{
+					Gizmos.matrix = Matrix4x4.TRS(trigger.transform.position, trigger.transform.rotation, Vector3.one);
+					Gizmos.DrawWireCube(
+						Vector3.up * (encounterTriggerHeight * 0.5f),
+						new Vector3(encounterTriggerWidth, encounterTriggerHeight, encounterTriggerDepth));
+				}
+				Gizmos.matrix = previousMatrix;
+				DrawHorizontalCircle(trigger.transform.position, minimumEncounterTriggerSpacing);
+			}
+		}
+		else
+		{
+			Gizmos.color = Color.cyan;
+			for (int i = 0; i < encounterTriggerPreviewPositions.Count; i++)
+			{
+				Vector3 position = encounterTriggerPreviewPositions[i];
+				Gizmos.DrawWireCube(
+					position + Vector3.up * (encounterTriggerHeight * 0.5f),
+					new Vector3(encounterTriggerWidth, encounterTriggerHeight, encounterTriggerDepth));
+				DrawHorizontalCircle(position, minimumEncounterTriggerSpacing);
+			}
+		}
+
+		if (activeEncounter != null && activeEncounter.Trigger != null)
+		{
+			Gizmos.color = new Color(1f, 0.45f, 0.1f, 0.95f);
+			Vector3 spawnAnchor = encounterPlayer != null
+				? encounterPlayer.position
+				: activeEncounter.ActivationPlayerPosition;
+			DrawHorizontalCircle(spawnAnchor, minimumEncounterSpawnDistance);
+			DrawHorizontalCircle(spawnAnchor, maximumEncounterSpawnDistance);
+		}
+
+		if (!showEncounterSpawnDebug)
+		{
+			return;
+		}
+
+		Gizmos.color = Color.green;
+		for (int i = 0; i < acceptedEncounterSpawnPositions.Count; i++)
+		{
+			Gizmos.DrawSphere(acceptedEncounterSpawnPositions[i], 0.18f);
+		}
+
+		Gizmos.color = Color.red;
+		for (int i = 0; i < rejectedEncounterSpawnPositions.Count; i++)
+		{
+			Vector3 position = rejectedEncounterSpawnPositions[i];
+			Gizmos.DrawLine(position - Vector3.right * 0.2f, position + Vector3.right * 0.2f);
+			Gizmos.DrawLine(position - Vector3.forward * 0.2f, position + Vector3.forward * 0.2f);
+		}
+	}
+
+	private static void DrawHorizontalCircle(Vector3 center, float radius)
+	{
+		if (radius <= 0f)
+		{
+			return;
+		}
+
+		const int segmentCount = 32;
+		Vector3 previous = center + Vector3.right * radius;
+		for (int segment = 1; segment <= segmentCount; segment++)
+		{
+			float angle = segment * Mathf.PI * 2f / segmentCount;
+			Vector3 next = center + new Vector3(Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius);
+			Gizmos.DrawLine(previous, next);
+			previous = next;
 		}
 	}
 }

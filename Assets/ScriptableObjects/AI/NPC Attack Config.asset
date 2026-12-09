@@ -35,9 +35,18 @@ MonoBehaviour:
     serializedVersion: 2
     m_Bits: 513
   TimeBetweenAttacks: 0.01
-  TimeToAim: 3
+  TimeToAim: 1
   HitStunToUnsetFireReadiness: 0.9
   SuppressiveShotTimeToAimIncrease: 1
+  RejectTacticalPathsThroughTarget: 0
+  TacticalTargetPathClearanceRadius: 1.5
+  DepartureLaneForwardDistance: 0
+  DepartureLaneMaxLateralDistance: 0
+  DepartureLaneMinTargetDistanceMultiplier: 0
+  OuterFlankStagingDistanceMultiplier: 0
+  OuterFlankStagingCurrentDistanceFraction: 0
+  OuterFlankStagingMinExtraDistance: 0
+  OuterFlankStagingActivationBuffer: 0
   DangerCountdownMinSeconds: 0.2
   DangerCountdownMaxSeconds: 0.6
   DangerCountdownRecoveryRate: 0.5
